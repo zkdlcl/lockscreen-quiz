@@ -19,7 +19,21 @@ android {
         }
     }
 
+    // 어느 PC·GitHub Actions에서 빌드해도 같은 서명이 나오도록 저장소에 둔 고정 키.
+    // 개인 학습용 사이드로드 앱이라 디버그 등급 키를 공개 저장소에 둔다.
+    signingConfigs {
+        create("shared") {
+            storeFile = file("signing/shared-debug.keystore")
+            storePassword = "lockscreenquiz"
+            keyAlias = "lockscreenquiz"
+            keyPassword = "lockscreenquiz"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
