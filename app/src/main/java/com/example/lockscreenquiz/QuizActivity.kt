@@ -126,7 +126,7 @@ fun QuizScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "문제 #${question.id} / $totalCount",
+                    text = "문제 #${question.id} · 전체 ${totalCount}문항",
                     color = Color(0xFF90CAF9),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold

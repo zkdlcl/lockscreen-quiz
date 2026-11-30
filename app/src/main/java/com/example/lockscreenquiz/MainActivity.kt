@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B))
                             ) {
-                                Text("퀴즈 화면 즉시 풀기 (97문항)", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("퀴즈 화면 즉시 풀기 (${allQuestions.size}문항)", color = Color.White, fontWeight = FontWeight.Bold)
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
                                 onClick = { currentTab = "facts" },
                                 modifier = Modifier.fillMaxWidth().height(48.dp)
                             ) {
-                                Text("연도·법령 연혁 암기장 보기 (95건)", color = Color(0xFF90CAF9))
+                                Text("연도·법령 연혁 암기장 보기 (${repository.getYearFactsData().facts.size + repository.getYearFactsData().notInQuiz.size}건)", color = Color(0xFF90CAF9))
                             }
 
                             if (wrongCount > 0) {
