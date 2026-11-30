@@ -30,6 +30,14 @@ import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
 
+    // 권한 화면에서 돌아오면 값이 바뀌어 단계 버튼 상태를 다시 계산한다.
+    private var permTick by mutableStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        permTick++
+    }
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -118,22 +126,23 @@ class MainActivity : ComponentActivity() {
 
                             Spacer(modifier = Modifier.height(24.dp))
 
+                            // 설정 화면에서 돌아올 때마다(onResume) 다시 확인한다.
+                            val overlayOk = remember(permTick) { Settings.canDrawOverlays(this@MainActivity) }
+                            val batteryOk = remember(permTick) { isIgnoringBatteryOptimizations() }
+                            val serviceOn = remember(permTick) { ServiceStarter.isEnabled(this@MainActivity) }
+
                             Button(
                                 onClick = { checkOverlayPermission() },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3949AB))
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (overlayOk) Color(0xFF2E7D32) else Color(0xFF3949AB)
+                                )
                             ) {
-                                Text("1단계: '다른 앱 위에 표시' 권한 허용", color = Color.White)
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            Button(
-                                onClick = { startQuizService() },
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2))
-                            ) {
-                                Text("2단계: 잠금화면 퀴즈 서비스 시작 (ON)", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (overlayOk) "1단계: '다른 앱 위에 표시' ✓ 허용됨"
+                                    else "1단계: '다른 앱 위에 표시' 권한 허용",
+                                    color = Color.White
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -141,9 +150,40 @@ class MainActivity : ComponentActivity() {
                             Button(
                                 onClick = { requestIgnoreBatteryOptimization() },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5E35B1))
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (batteryOk) Color(0xFF2E7D32) else Color(0xFF5E35B1)
+                                )
                             ) {
-                                Text("3단계: 배터리 최적화 제외 (자동 꺼짐 방지)", color = Color.White)
+                                Text(
+                                    if (batteryOk) "2단계: 배터리 최적화 제외 ✓ 허용됨"
+                                    else "2단계: 배터리 최적화 제외 (자동 꺼짐 방지)",
+                                    color = Color.White
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = { startQuizService() },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (serviceOn) Color(0xFF2E7D32) else Color(0xFF1976D2)
+                                )
+                            ) {
+                                Text(
+                                    if (serviceOn) "3단계: 잠금화면 퀴즈 ✓ 작동 중" else "3단계: 잠금화면 퀴즈 서비스 시작 (ON)",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            if (serviceOn && !batteryOk) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    "⚠ 배터리 최적화가 켜져 있어 퀴즈가 저절로 꺼질 수 있습니다. 2단계를 허용해 주세요.",
+                                    color = Color(0xFFEF9A9A),
+                                    fontSize = 12.sp
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -221,14 +261,22 @@ class MainActivity : ComponentActivity() {
             checkOverlayPermission()
             return
         }
+        if (!isIgnoringBatteryOptimizations()) {
+            Toast.makeText(this, "먼저 2단계 배터리 최적화 제외를 허용해 주세요.", Toast.LENGTH_SHORT).show()
+            requestIgnoreBatteryOptimization()
+            return
+        }
         ServiceStarter.setEnabled(this, true)
         ServiceStarter.start(this)
+        permTick++
         Toast.makeText(this, "잠금화면 퀴즈가 활성화되었습니다.", Toast.LENGTH_SHORT).show()
     }
 
+    private fun isIgnoringBatteryOptimizations(): Boolean =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
     private fun requestIgnoreBatteryOptimization() {
-        val pm = getSystemService(PowerManager::class.java)
-        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+        if (isIgnoringBatteryOptimizations()) {
             Toast.makeText(this, "이미 배터리 최적화에서 제외되어 있습니다.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -248,6 +296,7 @@ class MainActivity : ComponentActivity() {
         ServiceStarter.setEnabled(this, false)
         val serviceIntent = Intent(this, LockScreenService::class.java)
         stopService(serviceIntent)
+        permTick++
         Toast.makeText(this, "서비스가 중지되었습니다.", Toast.LENGTH_SHORT).show()
     }
 }
