@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -38,6 +39,11 @@ class MainActivity : ComponentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        // 켜 두었는데 시스템이 서비스를 죽였으면 앱을 여는 것만으로 다시 켠다.
+        if (ServiceStarter.isEnabled(this) && Settings.canDrawOverlays(this)) {
+            ServiceStarter.start(this)
         }
 
         val repository = QuizRepository(this)
@@ -130,6 +136,16 @@ class MainActivity : ComponentActivity() {
                                 Text("2단계: 잠금화면 퀴즈 서비스 시작 (ON)", color = Color.White, fontWeight = FontWeight.Bold)
                             }
 
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = { requestIgnoreBatteryOptimization() },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5E35B1))
+                            ) {
+                                Text("3단계: 배터리 최적화 제외 (자동 꺼짐 방지)", color = Color.White)
+                            }
+
                             Spacer(modifier = Modifier.height(10.dp))
 
                             OutlinedButton(
@@ -205,16 +221,31 @@ class MainActivity : ComponentActivity() {
             checkOverlayPermission()
             return
         }
-        val serviceIntent = Intent(this, LockScreenService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
-        }
+        ServiceStarter.setEnabled(this, true)
+        ServiceStarter.start(this)
         Toast.makeText(this, "잠금화면 퀴즈가 활성화되었습니다.", Toast.LENGTH_SHORT).show()
     }
 
+    private fun requestIgnoreBatteryOptimization() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "이미 배터리 최적화에서 제외되어 있습니다.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
     private fun stopQuizService() {
+        ServiceStarter.setEnabled(this, false)
         val serviceIntent = Intent(this, LockScreenService::class.java)
         stopService(serviceIntent)
         Toast.makeText(this, "서비스가 중지되었습니다.", Toast.LENGTH_SHORT).show()

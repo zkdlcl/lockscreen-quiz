@@ -60,5 +60,8 @@ class LockScreenService : Service() {
         screenReceiver?.let { unregisterReceiver(it) }
     }
 
+    // 시스템이 메모리 부족 등으로 서비스를 죽이면 다시 살리도록 요청한다.
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
     override fun onBind(intent: Intent?): IBinder? = null
 }
