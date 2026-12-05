@@ -1503,6 +1503,22 @@ async function runApp() {
   await presentApp(html, state, io)
 }
 
+function errorText(err) {
+  if (!err) return "알 수 없는 오류"
+  const message = err.message ? String(err.message) : String(err)
+  const stack = err.stack ? String(err.stack) : ""
+  if (!stack) return message
+  if (stack.indexOf(message) !== -1) return stack
+  return message + "\n" + stack
+}
+
+function logRuntimeError(err) {
+  const text = errorText(err)
+  try { console.log(text) } catch (e) {}
+  try { console.error(text) } catch (e) {}
+  return text
+}
+
 function renderFailureWidget() {
   try {
     const model = buildWidgetModel(null, widgetFamily(), {
@@ -1513,17 +1529,23 @@ function renderFailureWidget() {
     const widget = new ListWidget()
     renderWidget(widget, model)
     Script.setWidget(widget)
-  } catch (err) {}
+  } catch (err) {
+    logRuntimeError(err)
+  }
 }
 
 async function showErrorAlert(err) {
+  const text = errorText(err)
+  const shown = text.length > 900 ? text.slice(0, 900) : text
   try {
     const alert = new Alert()
-    alert.title = "퀴즈 화면을 열지 못했습니다"
-    alert.message = err && err.message ? String(err.message) : String(err)
+    alert.title = "퀴즈를 열지 못했습니다"
+    alert.message = shown
     alert.addAction("확인")
     await alert.present()
-  } catch (e) {}
+  } catch (alertErr) {
+    logRuntimeError(alertErr)
+  }
 }
 
 async function main() {
@@ -1531,11 +1553,18 @@ async function main() {
     if (widgetRuntime()) await runWidget()
     else await runApp()
   } catch (err) {
+    logRuntimeError(err)
     if (widgetRuntime()) renderFailureWidget()
     else await showErrorAlert(err)
   } finally {
-    try { Script.complete() } catch (err) {}
+    try { Script.complete() } catch (err) { logRuntimeError(err) }
   }
+}
+
+// Scriptable는 importModule 때문에 전역 module.exports가 항상 있다.
+// typeof module 로 Node를 가리면 앱과 위젯에서 main()이 호출되지 않는다.
+function isNodeRuntime() {
+  return typeof process !== "undefined" && !!(process.versions && process.versions.node)
 }
 
 const api = {
@@ -1578,11 +1607,27 @@ const api = {
   renderWidget,
   pageScript,
   buildHTML,
-  embedJSON
+  embedJSON,
+  isNodeRuntime,
+  errorText
 }
 
-if (typeof module !== "undefined" && module.exports) {
+if (isNodeRuntime()) {
   module.exports = api
 } else {
-  await main()
+  try {
+    await main()
+  } catch (err) {
+    logRuntimeError(err)
+    try {
+      const alert = new Alert()
+      alert.title = "퀴즈를 열지 못했습니다"
+      alert.message = errorText(err).slice(0, 900)
+      alert.addAction("확인")
+      await alert.present()
+    } catch (alertErr) {
+      logRuntimeError(alertErr)
+    }
+    try { Script.complete() } catch (completeErr) { logRuntimeError(completeErr) }
+  }
 }

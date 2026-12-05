@@ -36,7 +36,18 @@ syntaxCheckSource(
   "async function __syntax(){\n" + src + "\n}\n"
 )
 
-const stripped = src.replace(/if\s*\(\s*typeof module[\s\S]*$/, "module.exports = api\n")
+assert.ok(src.includes("function isNodeRuntime()"), "Node detection must live in the script")
+assert.ok(/await main\(\)/.test(src), "Scriptable must call main")
+assert.ok(
+  !/typeof module\s*!==\s*["']undefined["']/.test(src),
+  "do not treat Scriptable's global module as Node"
+)
+assert.ok(
+  /if\s*\(\s*isNodeRuntime\(\)\s*\)\s*\{[\s\S]*module\.exports\s*=\s*api[\s\S]*\}\s*else\s*\{[\s\S]*await main\(\)/.test(src),
+  "export only on Node and always await main() otherwise"
+)
+const stripped = src.replace(/if\s*\(\s*isNodeRuntime\(\)\)[\s\S]*$/, "module.exports = api\n")
+assert.ok(stripped.includes("function isNodeRuntime()"))
 assert.ok(!/(^|\n)\s*await main\(/.test(stripped), "test load must not keep top-level await")
 const loaded = new Module(srcPath)
 loaded.filename = srcPath
@@ -54,6 +65,17 @@ assert.strictEqual(api.blankState().refreshMinutes, 15)
 assert.strictEqual(api.clampRefresh(undefined), 15)
 assert.strictEqual(api.clampRefresh(10), 15)
 assert.strictEqual(api.clampRefresh(30), 30)
+
+assert.strictEqual(api.isNodeRuntime(), true)
+const detect = "(" + api.isNodeRuntime.toString() + ")()"
+assert.strictEqual(vm.runInNewContext(detect, { module: { exports: {} } }), false)
+assert.strictEqual(vm.runInNewContext(detect, { module: { exports: {} }, process: {} }), false)
+assert.strictEqual(vm.runInNewContext(detect, { module: { exports: {} }, process: { versions: {} } }), false)
+assert.strictEqual(
+  vm.runInNewContext(detect, { module: { exports: {} }, process: { versions: { node: "22.23.5" } } }),
+  true
+)
+assert.strictEqual(api.errorText(new Error("불러오기 실패")).indexOf("불러오기 실패") >= 0, true)
 
 syntaxCheckSource("lockscreen-quiz-page.js", api.pageScript())
 assert.ok(api.pageScript().includes("base + misses * 3"))
