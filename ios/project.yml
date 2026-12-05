@@ -1,0 +1,108 @@
+name: LockscreenQuiz
+options:
+  bundleIdPrefix: com.zkdlcl
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: ko
+  groupSortPosition: top
+  createIntermediateGroups: true
+  minimumXcodeGenVersion: "2.38.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    GENERATE_INFOPLIST_FILE: NO
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  LockscreenQuiz:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: LockscreenQuiz
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared
+      - path: ../app/src/main/assets/questions.json
+        buildPhase: resources
+        group: Question Bank
+      - path: ../app/src/main/assets/ihl_years_facts.json
+        buildPhase: resources
+        group: Question Bank
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+      - target: LockscreenQuizWidget
+        embed: true
+        codeSign: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zkdlcl.lockscreenquiz
+        PRODUCT_NAME: LockscreenQuiz
+        INFOPLIST_FILE: LockscreenQuiz/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LockscreenQuiz/LockscreenQuiz.entitlements
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    preBuildScripts:
+      - name: Validate Android question bank
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          BANK="${SRCROOT}/../app/src/main/assets"
+          test -f "${BANK}/questions.json"
+          test -f "${BANK}/ihl_years_facts.json"
+          python3 -c 'import json,sys; bank=sys.argv[1]; qs=json.load(open(bank+"/questions.json",encoding="utf-8")); facts=json.load(open(bank+"/ihl_years_facts.json",encoding="utf-8")); need={"id","question","options","answer","explanation"}; assert isinstance(qs,list) and qs and need<=set(qs[0]); assert isinstance(qs[0]["options"], list) and isinstance(qs[0]["answer"], int); assert "facts" in facts and "notInQuiz" in facts; print("question bank", len(qs), "facts", len(facts["facts"]))' "${BANK}"
+
+  LockscreenQuizWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: LockscreenQuizWidget
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared
+      - path: ../app/src/main/assets/questions.json
+        buildPhase: resources
+        group: Question Bank
+      - path: ../app/src/main/assets/ihl_years_facts.json
+        buildPhase: resources
+        group: Question Bank
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zkdlcl.lockscreenquiz.widget
+        PRODUCT_NAME: LockscreenQuizWidget
+        INFOPLIST_FILE: LockscreenQuizWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LockscreenQuizWidget/LockscreenQuizWidget.entitlements
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+schemes:
+  LockscreenQuiz:
+    build:
+      targets:
+        LockscreenQuiz: all
+        LockscreenQuizWidget: all
+    run:
+      config: Debug
+    archive:
+      config: Release

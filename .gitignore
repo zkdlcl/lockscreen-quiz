@@ -9,3 +9,13 @@
 .cxx
 local.properties
 app/build
+
+# iOS — XcodeGen 산출물과 로컬 빌드는 커밋하지 않는다.
+ios/*.xcodeproj/
+ios/**/*.xcodeproj/
+ios/**/*.xcworkspace/
+ios/**/xcuserdata/
+ios/DerivedData/
+ios/artifacts/
+ios/Payload/
+*.ipa

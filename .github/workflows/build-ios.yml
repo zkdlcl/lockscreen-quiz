@@ -1,0 +1,112 @@
+name: iOS 빌드
+
+# ios/ 또는 이 워크플로가 바뀔 때만 돈다. Android APK 워크플로와는 분리되어 있다.
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode 선택
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+
+      - name: XcodeGen 설치
+        run: brew install xcodegen
+
+      - name: 프로젝트 생성
+        run: xcodegen generate
+
+      - name: 시뮬레이터 빌드
+        run: |
+          xcodebuild build \
+            -project LockscreenQuiz.xcodeproj \
+            -scheme LockscreenQuiz \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath DerivedData/simulator
+
+      - name: 기기(iphoneos) 빌드
+        run: |
+          xcodebuild build \
+            -project LockscreenQuiz.xcodeproj \
+            -scheme LockscreenQuiz \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath DerivedData/device
+
+      - name: 서명 없는 아티팩트 묶기
+        run: |
+          set -euo pipefail
+          SIM_APP=""
+          while IFS= read -r path; do
+            case "$path" in
+              *.appex/*) continue ;;
+            esac
+            SIM_APP="$path"
+            break
+          done < <(find DerivedData/simulator/Build/Products -type d -name 'LockscreenQuiz.app' -path '*iphonesimulator*')
+          DEVICE_APP=""
+          while IFS= read -r path; do
+            case "$path" in
+              *.appex/*) continue ;;
+            esac
+            DEVICE_APP="$path"
+            break
+          done < <(find DerivedData/device/Build/Products -type d -name 'LockscreenQuiz.app' -path '*iphoneos*')
+          if [ -z "$SIM_APP" ] || [ -z "$DEVICE_APP" ]; then
+            echo "built app not found" >&2
+            find DerivedData -type d \( -name '*.app' -o -name '*.appex' \) >&2 || true
+            exit 1
+          fi
+          test -d "$SIM_APP/PlugIns/LockscreenQuizWidget.appex"
+          test -d "$DEVICE_APP/PlugIns/LockscreenQuizWidget.appex"
+          test -f "$SIM_APP/questions.json"
+          test -f "$SIM_APP/ihl_years_facts.json"
+          test -f "$DEVICE_APP/questions.json"
+          test -f "$DEVICE_APP/PlugIns/LockscreenQuizWidget.appex/questions.json"
+          mkdir -p artifacts
+          rm -f artifacts/LockscreenQuiz-simulator.zip artifacts/LockscreenQuiz-unsigned.ipa
+          ditto -c -k --keepParent "$SIM_APP" artifacts/LockscreenQuiz-simulator.zip
+          rm -rf artifacts/Payload
+          mkdir -p artifacts/Payload
+          cp -R "$DEVICE_APP" artifacts/Payload/LockscreenQuiz.app
+          (cd artifacts && zip -qry LockscreenQuiz-unsigned.ipa Payload)
+          rm -rf artifacts/Payload
+          ls -lh artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lockscreenquiz-ios
+          if-no-files-found: error
+          path: |
+            ios/artifacts/LockscreenQuiz-simulator.zip
+            ios/artifacts/LockscreenQuiz-unsigned.ipa
