@@ -80,6 +80,10 @@ assert.strictEqual(api.errorText(new Error("불러오기 실패")).indexOf("불�
 syntaxCheckSource("lockscreen-quiz-page.js", api.pageScript())
 assert.ok(api.pageScript().includes("base + misses * 3"))
 assert.ok(!api.pageScript().includes("</script"))
+const pageDeps = api.pageDependencies(["pickWeighted", "nextQuestion", "exportSnapshot", "answerQuestion", "toggleBookmark"])
+assert.ok(pageDeps.indexOf("poolIndex") >= 0, "pickWeighted's poolIndex helper must be injected")
+assert.ok(pageDeps.indexOf("poolIndex") < pageDeps.indexOf("pickWeighted"))
+assert.ok(api.pageScript().includes("function poolIndex"))
 
 function question(partial) {
   return Object.assign({
@@ -527,6 +531,137 @@ for (let i = 0; i < 300; i++) {
   pickedIds[picked.id] = true
 }
 assert.ok(Object.keys(pickedIds).length > 1)
+
+function decodeDump(text) {
+  return String(text || "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+}
+
+function runPageInChrome(html) {
+  const driver = `<script>
+(function () {
+  window.__probeErrors = window.__probeErrors || [];
+  var prevOnError = window.onerror;
+  window.onerror = function (message, source, line, column) {
+    window.__probeErrors.push(String(message) + " @" + line);
+    if (typeof prevOnError === "function") return prevOnError.apply(this, arguments);
+  };
+  function viewText() {
+    var node = document.getElementById("view");
+    return node ? String(node.textContent || "").replace(/\\s+/g, " ").trim() : "";
+  }
+  function clickTab(name) {
+    var buttons = document.querySelectorAll("nav button");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].getAttribute("data-tab") === name) buttons[i].click();
+    }
+  }
+  var bootBanner = document.getElementById("net");
+  var bootError = bootBanner && !bootBanner.hidden ? bootBanner.textContent : "";
+  var steps = [];
+  function snap(name) {
+    var text = viewText();
+    steps.push({
+      name: name,
+      length: text.length,
+      sample: text.replace(/[<>&]/g, "").slice(0, 180)
+    });
+  }
+  try {
+    snap("quiz");
+    var current = session.current;
+    var wrongIndex = 0;
+    if (current && current.options) {
+      for (var i = 0; i < current.options.length; i++) {
+        if (i !== current.answer) { wrongIndex = i; break; }
+      }
+    }
+    var optionButtons = document.querySelectorAll("#view .opt");
+    if (!optionButtons.length) throw new Error("no choices");
+    optionButtons[wrongIndex].click();
+    snap("answered");
+    clickTab("wrong");
+    snap("wrong");
+    clickTab("book");
+    snap("book");
+    clickTab("settings");
+    snap("settings");
+  } catch (err) {
+    window.__probeErrors.push(String(err && err.message || err));
+  }
+  var banner = document.getElementById("net");
+  var bannerText = banner && !banner.hidden ? banner.textContent : "";
+  var probe = document.createElement("pre");
+  probe.id = "probe";
+  probe.textContent = JSON.stringify({
+    bootError: bootError,
+    banner: bannerText,
+    errors: window.__probeErrors,
+    steps: steps
+  });
+  document.body.appendChild(probe);
+})();
+</script>`
+  const file = path.join(os.tmpdir(), "lockscreen-quiz-chrome.html")
+  const page = html.replace("</body>", driver + "\n</body>")
+  fs.writeFileSync(file, page)
+  const chrome = fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : "google-chrome"
+  const result = spawnSync(chrome, [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--virtual-time-budget=8000",
+    "--dump-dom",
+    "file://" + file
+  ], { encoding: "utf8", timeout: 30000, maxBuffer: 8 * 1024 * 1024 })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    throw new Error("chrome exit " + result.status + "\n" + (result.stderr || "") + "\n" + (result.stdout || "").slice(0, 500))
+  }
+  const dom = result.stdout || ""
+  const match = dom.match(/<pre id="probe">([\s\S]*?)<\/pre>/)
+  if (!match) {
+    throw new Error("chrome dump has no probe\n" + (result.stderr || "").slice(0, 800) + "\n" + dom.slice(0, 800))
+  }
+  return JSON.parse(decodeDump(match[1]))
+}
+
+const liveHtml = api.buildHTML({
+  questions: bank,
+  state: api.exportSnapshot(api.blankState()),
+  openId: null,
+  subjects: api.uniqueSubjects(bank),
+  fetchedAt: Date.now(),
+  fromCache: false,
+  bankError: "",
+  refreshChoices: api.REFRESH_CHOICES
+})
+assert.ok(liveHtml.includes("window.onerror"))
+const live = runPageInChrome(liveHtml)
+assert.deepStrictEqual(live.errors, [], JSON.stringify(live))
+assert.strictEqual(live.bootError, "", JSON.stringify(live))
+assert.strictEqual(live.banner, "", JSON.stringify(live))
+function stepNamed(name) {
+  const found = live.steps.filter(step => step.name === name)[0]
+  assert.ok(found, "missing step " + name + " " + JSON.stringify(live))
+  assert.ok(found.length > 20, name + " view is blank: " + JSON.stringify(found))
+  return found
+}
+const quizStep = stepNamed("quiz")
+assert.ok(quizStep.sample.indexOf("다음 문제") >= 0, quizStep.sample)
+const answered = stepNamed("answered")
+assert.ok(answered.sample.indexOf("오답입니다") >= 0, answered.sample)
+const wrongStep = stepNamed("wrong")
+assert.ok(wrongStep.sample.indexOf("오답노트") >= 0, wrongStep.sample)
+const bookStep = stepNamed("book")
+assert.ok(bookStep.sample.indexOf("북마크") >= 0, bookStep.sample)
+const settingsStep = stepNamed("settings")
+assert.ok(settingsStep.sample.indexOf("새로고침") >= 0, settingsStep.sample)
 
 checkCache().then(() => {
   console.log("smoke ok (" + bank.length + " questions, core " + coreCount + ")")

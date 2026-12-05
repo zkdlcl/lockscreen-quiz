@@ -653,26 +653,68 @@ function embedJSON(value) {
     .replace(/\u2029/g, "\\u2029")
 }
 
+const PAGE_FN = {
+  poolIndex: poolIndex,
+  weightOf: weightOf,
+  wrongCount: wrongCount,
+  recordResult: recordResult,
+  pickWeighted: pickWeighted,
+  stripBracket: stripBracket,
+  truncate: truncate,
+  uniqueSubjects: uniqueSubjects,
+  uniqueIds: uniqueIds,
+  clampRefresh: clampRefresh,
+  toggleBookmark: toggleBookmark,
+  resetStats: resetStats,
+  resetBookmarks: resetBookmarks,
+  showQuestionState: showQuestionState,
+  answerQuestion: answerQuestion,
+  nextQuestion: nextQuestion,
+  exportSnapshot: exportSnapshot
+}
+
+const PAGE_ROOTS = [
+  "weightOf",
+  "wrongCount",
+  "recordResult",
+  "pickWeighted",
+  "stripBracket",
+  "truncate",
+  "uniqueSubjects",
+  "uniqueIds",
+  "clampRefresh",
+  "toggleBookmark",
+  "resetStats",
+  "resetBookmarks",
+  "showQuestionState",
+  "answerQuestion",
+  "nextQuestion",
+  "exportSnapshot"
+]
+
+function pageDependencies(roots) {
+  const seen = {}
+  const order = []
+  function visit(name) {
+    if (seen[name] || !PAGE_FN[name]) return
+    seen[name] = true
+    const source = PAGE_FN[name].toString()
+    Object.keys(PAGE_FN).forEach(dep => {
+      if (dep === name) return
+      const call = new RegExp("(?:^|[^A-Za-z0-9_$])" + dep + "\\s*\\(")
+      if (call.test(source)) visit(dep)
+    })
+    order.push(name)
+  }
+  ;(roots || []).forEach(visit)
+  return order
+}
+
 function pageScript() {
-  return [
-    "var weightOf = " + weightOf.toString() + ";",
-    "var wrongCount = " + wrongCount.toString() + ";",
-    "var recordResult = " + recordResult.toString() + ";",
-    "var pickWeighted = " + pickWeighted.toString() + ";",
-    "var stripBracket = " + stripBracket.toString() + ";",
-    "var truncate = " + truncate.toString() + ";",
-    "var uniqueSubjects = " + uniqueSubjects.toString() + ";",
-    "var uniqueIds = " + uniqueIds.toString() + ";",
-    "var clampRefresh = " + clampRefresh.toString() + ";",
-    "var toggleBookmark = " + toggleBookmark.toString() + ";",
-    "var resetStats = " + resetStats.toString() + ";",
-    "var resetBookmarks = " + resetBookmarks.toString() + ";",
-    "var showQuestionState = " + showQuestionState.toString() + ";",
-    "var answerQuestion = " + answerQuestion.toString() + ";",
-    "var nextQuestion = " + nextQuestion.toString() + ";",
-    "var exportSnapshot = " + exportSnapshot.toString() + ";",
-    PAGE_BODY
-  ].join("\n")
+  const lines = pageDependencies(PAGE_ROOTS).map(name => {
+    return "var " + name + " = " + PAGE_FN[name].toString() + ";"
+  })
+  return lines.join("\n") + "\n" + PAGE_BODY
 }
 
 const PAGE_BODY = `
@@ -1298,6 +1340,26 @@ function buildHTML(boot) {
   <button type="button" data-tab="book">북마크</button>
   <button type="button" data-tab="settings">설정</button>
 </nav>
+<script>
+window.onerror = function (message, source, line, column) {
+  try {
+    var banner = document.getElementById("net");
+    var text = "스크립트 오류: " + (message || "알 수 없는 오류");
+    if (line) text += " (" + line + "행)";
+    if (!banner && document.body) {
+      banner = document.createElement("p");
+      banner.id = "net";
+      banner.className = "banner";
+      document.body.insertBefore(banner, document.body.firstChild);
+    }
+    if (banner) {
+      banner.hidden = false;
+      banner.textContent = text;
+    }
+  } catch (e) {}
+  return false;
+};
+</script>
 <script>window.BOOT=${embedJSON(boot)};</script>
 <script>
 ${pageScript()}
@@ -1609,7 +1671,8 @@ const api = {
   buildHTML,
   embedJSON,
   isNodeRuntime,
-  errorText
+  errorText,
+  pageDependencies
 }
 
 if (isNodeRuntime()) {
