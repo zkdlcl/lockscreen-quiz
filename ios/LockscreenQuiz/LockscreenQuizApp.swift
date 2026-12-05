@@ -10,7 +10,7 @@ struct LockscreenQuizApp: App {
                 .environmentObject(session)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    session.open(url)
+                    session.open(url: url)
                 }
         }
     }
