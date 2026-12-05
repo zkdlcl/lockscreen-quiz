@@ -17,28 +17,7 @@ const BANK_MAX_AGE_MS = 6 * 60 * 60 * 1000
 const REFRESH_CHOICES = [15, 30, 60, 120, 360]
 const BANK_FILE = "lockscreen-quiz-bank.json"
 const STATE_FILE = "lockscreen-quiz-state.json"
-
-const ARM_JS = `(function () {
-  try {
-    if (!window.__q) window.__q = [];
-    window.__gen = (window.__gen || 0) + 1;
-    var gen = window.__gen;
-    window.__token = gen;
-    function finish() {
-      if (window.__token !== gen) return;
-      window.__token = 0;
-      window.__poke = null;
-      var batch = [];
-      try { batch = window.__q.splice(0, window.__q.length); } catch (e) { batch = []; }
-      completion(batch);
-    }
-    window.__poke = finish;
-    if (window.__q.length) { finish(); return; }
-    setTimeout(finish, 200);
-  } catch (err) {
-    try { completion([]); } catch (e2) {}
-  }
-})();`
+const BRIDGE_SCHEME = "quizbridge://"
 
 function blankState() {
   return {
@@ -718,7 +697,6 @@ function pageScript() {
 }
 
 const PAGE_BODY = `
-window.__q = window.__q || [];
 var session = {
   questions: [],
   state: { bookmarks: [], source: "all", subject: "", refreshMinutes: 15, current: null },
@@ -733,24 +711,33 @@ var choices = [15, 30, 60, 120, 360];
 var bankNote = "";
 var currentTab = "quiz";
 
-function poke() {
-  var fn = window.__poke;
-  if (typeof fn !== "function") return;
-  window.__poke = null;
-  fn();
+function postBridge(messages) {
+  try {
+    var frame = document.getElementById("quizbridge");
+    if (!frame) {
+      frame = document.createElement("iframe");
+      frame.id = "quizbridge";
+      frame.title = "bridge";
+      frame.setAttribute("aria-hidden", "true");
+      frame.style.cssText = "position:absolute;left:-9999px;width:1px;height:1px;border:0;opacity:0";
+      document.body.appendChild(frame);
+    }
+    window.__bridgeSeq = (window.__bridgeSeq || 0) + 1;
+    frame.src = "quizbridge://msg?n=" + window.__bridgeSeq + "&d=" + encodeURIComponent(JSON.stringify(messages));
+  } catch (err) {
+    if (typeof window.onerror === "function") window.onerror(String(err && err.message || err), "", 0, 0);
+  }
 }
 function publish(opts) {
-  window.__q.push({
+  postBridge([{
     kind: "state",
     touchAdvance: !!(opts && opts.touchAdvance),
     resetAdvance: !!(opts && opts.resetAdvance),
     state: exportSnapshot(session.state)
-  });
-  poke();
+  }]);
 }
 function sendCommand(type) {
-  window.__q.push({ kind: "cmd", type: type });
-  poke();
+  postBridge([{ kind: "cmd", type: type }]);
 }
 function el(tag, className, text) {
   var node = document.createElement(tag);
@@ -1461,49 +1448,108 @@ function sleep(ms) {
   })
 }
 
-async function applyBatch(wv, state, io, batch) {
-  const applied = applyMessages(state, batch, Date.now())
-  try { io.writeState(state) } catch (err) {}
-  if (applied.commands.indexOf("refreshBank") < 0) return
-  const bank = await loadBank({
-    inApp: true,
-    now: Date.now(),
-    fetchJSON: fetchQuestionsJSON,
-    readCache: io.readCache,
-    writeCache: io.writeCache
-  })
-  if (bank.fetchedAt) state.bankFetchedAt = bank.fetchedAt
-  try { io.writeState(state) } catch (err) {}
-  const payload = {
-    questions: bank.questions,
-    fetchedAt: bank.fetchedAt || 0,
-    error: bank.error || ""
-  }
+function bridgeURL(messages, seq) {
+  const n = seq == null ? Date.now() : seq
+  return BRIDGE_SCHEME + "msg?n=" + n + "&d=" + encodeURIComponent(JSON.stringify(messages))
+}
+
+function messagesFromBridgeURL(url) {
+  const text = String(url || "")
+  const match = text.match(/[?&]d=([^&]*)/)
+  if (!match) return []
+  let raw = match[1]
+  try { raw = decodeURIComponent(raw) } catch (err) {}
+  const data = JSON.parse(raw)
+  return Array.isArray(data) ? data : [data]
+}
+
+function isBridgeURL(url) {
+  return String(url || "").slice(0, BRIDGE_SCHEME.length).toLowerCase() === BRIDGE_SCHEME
+}
+
+function pushBankToPage(wv, payload) {
+  if (!wv || typeof wv.evaluateJavaScript !== "function") return
+  const js = "window.__applyBank(" + embedJSON(payload) + ");"
   try {
-    await wv.evaluateJavaScript("window.__applyBank(" + embedJSON(payload) + "); completion(true);", true)
+    const pending = wv.evaluateJavaScript(js, false)
+    if (pending && typeof pending.catch === "function") pending.catch(err => logRuntimeError(err))
+  } catch (err) {
+    logRuntimeError(err)
+  }
+}
+
+function requestURL(req) {
+  try {
+    if (!req) return ""
+    if (typeof req === "string") return req
+    if (req.url != null) return String(req.url)
   } catch (err) {}
+  return ""
+}
+
+function handleBridgeRequest(wv, state, io, req, now, load) {
+  const url = requestURL(req)
+  if (!isBridgeURL(url)) return true
+  let messages = []
+  try {
+    messages = messagesFromBridgeURL(url)
+    applyMessages(state, messages, typeof now === "number" ? now : Date.now())
+    io.writeState(state)
+  } catch (err) {
+    logRuntimeError(err)
+    return false
+  }
+  let refresh = false
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i] && messages[i].kind === "cmd" && messages[i].type === "refreshBank") refresh = true
+  }
+  if (refresh) {
+    const task = load ? load() : loadBank({
+      inApp: true,
+      now: Date.now(),
+      fetchJSON: fetchQuestionsJSON,
+      readCache: io.readCache,
+      writeCache: io.writeCache
+    })
+    Promise.resolve(task).then(bank => {
+      if (bank && bank.fetchedAt) state.bankFetchedAt = bank.fetchedAt
+      try { io.writeState(state) } catch (err) { logRuntimeError(err) }
+      pushBankToPage(wv, {
+        questions: bank && bank.questions ? bank.questions : [],
+        fetchedAt: bank && bank.fetchedAt ? bank.fetchedAt : 0,
+        error: bank && bank.error ? bank.error : ""
+      })
+    }).catch(err => logRuntimeError(err))
+  }
+  return false
+}
+
+async function readFinalSnapshot(wv, state, io) {
+  try {
+    const evalPromise = wv.evaluateJavaScript("completion(exportSnapshot(session.state))", true).catch(err => {
+      logRuntimeError(err)
+      return null
+    })
+    const snap = await Promise.race([
+      evalPromise,
+      sleep(1500).then(() => null)
+    ])
+    if (!snap || typeof snap !== "object" || Array.isArray(snap)) return
+    applyMessages(state, [{ kind: "state", state: snap }], Date.now())
+    io.writeState(state)
+  } catch (err) {
+    logRuntimeError(err)
+  }
 }
 
 async function presentApp(html, state, io) {
   const wv = new WebView()
+  wv.shouldAllowRequest = (req) => handleBridgeRequest(wv, state, io, req)
   await wv.loadHTML(html)
-  let closed = false
-  const done = wv.present(true).then(() => { closed = true })
-  while (!closed) {
-    let batch = null
-    try {
-      batch = await Promise.race([
-        wv.evaluateJavaScript(ARM_JS, true),
-        done.then(() => null)
-      ])
-    } catch (err) {
-      break
-    }
-    if (closed || batch == null) break
-    if (Array.isArray(batch) && batch.length) await applyBatch(wv, state, io, batch)
-    else if (!closed) await sleep(100)
-  }
-  try { await done } catch (err) {}
+  console.log("presenting")
+  await wv.present(true)
+  console.log("closed")
+  await readFinalSnapshot(wv, state, io)
 }
 
 async function runWidget() {
@@ -1562,6 +1608,8 @@ async function runApp() {
     bankError: bank.error || "",
     refreshChoices: REFRESH_CHOICES.slice()
   })
+  console.log("bank loaded " + bank.questions.length)
+  console.log("html length " + html.length)
   await presentApp(html, state, io)
 }
 
@@ -1633,7 +1681,6 @@ const api = {
   BANK_URL,
   BANK_MAX_AGE_MS,
   REFRESH_CHOICES,
-  ARM_JS,
   blankState,
   clampRefresh,
   wrongCount,
@@ -1672,7 +1719,12 @@ const api = {
   embedJSON,
   isNodeRuntime,
   errorText,
-  pageDependencies
+  pageDependencies,
+  bridgeURL,
+  messagesFromBridgeURL,
+  isBridgeURL,
+  requestURL,
+  handleBridgeRequest
 }
 
 if (isNodeRuntime()) {

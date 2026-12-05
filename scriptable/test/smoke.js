@@ -449,33 +449,78 @@ api.renderWidget(emptyWidget, api.buildWidgetModel(null, "accessoryRectangular",
 assert.strictEqual(emptyWidget.url, "scriptable:///run/LockscreenQuiz")
 assert.ok(emptyWidget.texts.some(node => node.text.includes("실행")))
 
-function runArm(win, queued) {
-  win.__q = queued || []
-  const calls = []
-  const sandbox = {
-    window: win,
-    completion(value) { calls.push(value) },
-    setTimeout(fn) { sandbox.timer = fn }
-  }
-  vm.createContext(sandbox)
-  vm.runInContext(api.ARM_JS, sandbox)
-  return { calls: calls, timer: sandbox.timer, window: win }
+assert.ok(api.pageScript().includes("quizbridge://msg?n="))
+assert.ok(api.pageScript().includes("pagehide"))
+assert.ok(!api.pageScript().includes("__poke"))
+assert.ok(!src.includes("ARM_JS"))
+assert.ok(!src.includes("while (!closed)"))
+
+const bridgeState = api.blankState()
+const bridgeWrites = []
+const bridgeIO = {
+  writeState(value) { bridgeWrites.push(JSON.parse(JSON.stringify(value))) }
 }
+assert.strictEqual(api.isBridgeURL("https://example.com"), false)
+assert.strictEqual(api.isBridgeURL("quizbridge://msg?n=1&d=%5B%5D"), true)
+assert.strictEqual(api.handleBridgeRequest(null, bridgeState, bridgeIO, { url: "about:blank" }, 1), true)
+assert.strictEqual(api.handleBridgeRequest(null, bridgeState, bridgeIO, { url: "https://example.com/questions.json" }, 1), true)
+assert.strictEqual(bridgeWrites.length, 0)
+const bridgeBatch = [{
+  kind: "state",
+  touchAdvance: true,
+  state: {
+    wrong_3: 2,
+    solved_3: 1,
+    bookmarks: [3, 3],
+    source: "subject",
+    subject: "규약",
+    refreshMinutes: 10,
+    current: 3
+  }
+}]
+const bridgeReq = { url: api.bridgeURL(bridgeBatch, 9) }
+assert.deepStrictEqual(api.messagesFromBridgeURL(bridgeReq.url), bridgeBatch)
+assert.strictEqual(api.handleBridgeRequest(null, bridgeState, bridgeIO, bridgeReq, 1234), false)
+assert.strictEqual(bridgeState.wrong_3, 2)
+assert.strictEqual(bridgeState.solved_3, 1)
+assert.deepStrictEqual(bridgeState.bookmarks, [3])
+assert.strictEqual(bridgeState.source, "subject")
+assert.strictEqual(bridgeState.subject, "규약")
+assert.strictEqual(bridgeState.refreshMinutes, 15)
+assert.strictEqual(bridgeState.current, 3)
+assert.strictEqual(bridgeState.lastAdvancedAt, 1234)
+assert.strictEqual(bridgeWrites.length, 1)
+assert.strictEqual(bridgeWrites[0].wrong_3, 2)
+assert.strictEqual(api.handleBridgeRequest(null, bridgeState, bridgeIO, { url: "quizbridge://msg?d=%E0%A4%A" }, 1), false)
 
-const waiting = runArm({}, [])
-assert.strictEqual(waiting.calls.length, 0)
-waiting.window.__q.push({ kind: "state", n: 1 })
-waiting.window.__q.push({ kind: "state", n: 2 })
-waiting.window.__poke()
-assert.strictEqual(waiting.calls.length, 1)
-assert.deepStrictEqual(waiting.calls[0], [{ kind: "state", n: 1 }, { kind: "state", n: 2 }])
-waiting.timer()
-assert.strictEqual(waiting.calls.length, 1)
-
-const immediate = runArm({}, [{ kind: "cmd", type: "refreshBank" }])
-assert.strictEqual(immediate.calls.length, 1)
-assert.strictEqual(immediate.timer, undefined)
-assert.strictEqual(immediate.calls[0][0].type, "refreshBank")
+async function checkBridgeRefresh() {
+  const state = api.blankState()
+  const io = { writeState() {} }
+  let evaluated = null
+  const wv = {
+    evaluateJavaScript(code) {
+      evaluated = code
+      return Promise.resolve(null)
+    }
+  }
+  let loadReturned = false
+  const ret = api.handleBridgeRequest(wv, state, io, {
+    url: api.bridgeURL([{ kind: "cmd", type: "refreshBank" }], 7)
+  }, 10, () => new Promise(resolve => {
+    setTimeout(() => {
+      loadReturned = true
+      resolve({ questions: [], fetchedAt: 44, error: "offline" })
+    }, 20)
+  }))
+  assert.strictEqual(ret, false)
+  assert.strictEqual(loadReturned, false)
+  assert.strictEqual(evaluated, null)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.strictEqual(loadReturned, true)
+  assert.ok(evaluated && evaluated.indexOf("window.__applyBank") === 0)
+  assert.ok(evaluated.indexOf("offline") >= 0)
+  assert.strictEqual(state.bankFetchedAt, 44)
+}
 
 const html = api.buildHTML({
   questions: [question({
@@ -663,7 +708,7 @@ assert.ok(bookStep.sample.indexOf("북마크") >= 0, bookStep.sample)
 const settingsStep = stepNamed("settings")
 assert.ok(settingsStep.sample.indexOf("새로고침") >= 0, settingsStep.sample)
 
-checkCache().then(() => {
+checkCache().then(() => checkBridgeRefresh()).then(() => {
   console.log("smoke ok (" + bank.length + " questions, core " + coreCount + ")")
 }).catch(err => {
   console.error(err)
