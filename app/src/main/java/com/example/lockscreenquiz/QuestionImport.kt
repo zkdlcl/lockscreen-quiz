@@ -10,61 +10,57 @@ import com.google.gson.JsonParser
  * 형식은 assets/questions.json 과 같다. 객체 하나 또는 배열.
  */
 object QuestionImport {
+    const val DEFAULT_EXPORT_URL =
+        "https://raw.githubusercontent.com/zkdlcl/regulation-study-app/main/site/data/export/lockscreen-quiz.json"
+
     data class Preview(
         val toAdd: List<Question>,
-        val duplicateExistingIds: List<Int>,
+        val toUpdate: List<Question>,
+        val skippedBundledIds: List<Int>,
         val duplicateInFileIds: List<Int>,
         val errors: List<String>
     ) {
+        val toApply: List<Question> get() = toAdd + toUpdate
+
         fun summaryLines(): List<String> {
-            val lines = mutableListOf("추가할 문제: ${toAdd.size}문항")
-            if (duplicateExistingIds.isNotEmpty()) {
-                lines += "이미 있는 번호라 건너뜀: ${formatIds(duplicateExistingIds)}"
+            val lines = mutableListOf(
+                "새로 추가: ${toAdd.size}문항",
+                "같은 번호 갱신: ${toUpdate.size}문항"
+            )
+            if (skippedBundledIds.isNotEmpty()) {
+                lines += "기본 문제와 번호가 같아 건너뜀: ${formatIds(skippedBundledIds)}"
             }
             if (duplicateInFileIds.isNotEmpty()) {
                 lines += "파일 안에서 같은 번호가 또 나와 건너뜀: ${formatIds(duplicateInFileIds)}"
             }
-            if (toAdd.isEmpty() && errors.isEmpty()) {
-                lines += "추가할 새 문제가 없습니다."
+            if (toApply.isEmpty() && errors.isEmpty()) {
+                lines += "반영할 문제가 없습니다."
             }
             return lines
         }
     }
 
-    fun parse(raw: String, existingIds: Set<Int>): Preview {
+    fun parse(raw: String, bundledIds: Set<Int>, userIds: Set<Int> = emptySet()): Preview {
         val text = raw.trim().removePrefix("\uFEFF")
-        if (text.isEmpty()) {
-            return Preview(emptyList(), emptyList(), emptyList(), listOf("JSON이 비어 있습니다."))
-        }
+        if (text.isEmpty()) return failed("JSON이 비어 있습니다.")
         val root = try {
             JsonParser.parseString(text)
         } catch (e: Exception) {
-            return Preview(
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                listOf("JSON 형식이 올바르지 않습니다. 문제 객체 { } 하나 또는 배열 [ ] 이어야 합니다.")
-            )
+            return failed("JSON 형식이 올바르지 않습니다. 문제 객체 { } 하나 또는 배열 [ ] 이어야 합니다.")
         }
         val array = when {
             root.isJsonArray -> root.asJsonArray
             root.isJsonObject -> JsonArray().apply { add(root) }
-            else -> return Preview(
-                emptyList(),
-                emptyList(),
-                emptyList(),
-                listOf("문제 객체 하나 또는 배열이어야 합니다.")
-            )
+            else -> return failed("문제 객체 하나 또는 배열이어야 합니다.")
         }
-        if (array.size() == 0) {
-            return Preview(emptyList(), emptyList(), emptyList(), listOf("문제 배열이 비어 있습니다."))
-        }
+        if (array.size() == 0) return failed("문제 배열이 비어 있습니다.")
 
         val toAdd = mutableListOf<Question>()
-        val duplicateExisting = mutableListOf<Int>()
+        val toUpdate = mutableListOf<Question>()
+        val skippedBundled = mutableListOf<Int>()
         val duplicateInFile = mutableListOf<Int>()
         val errors = mutableListOf<String>()
-        val seen = existingIds.toMutableSet()
+        val seen = HashSet<Int>(bundledIds.size + userIds.size + array.size())
 
         for (index in 0 until array.size()) {
             val element = array[index]
@@ -120,10 +116,10 @@ object QuestionImport {
                 continue
             }
             if (!seen.add(id)) {
-                if (id in existingIds) duplicateExisting += id else duplicateInFile += id
+                duplicateInFile += id
                 continue
             }
-            toAdd += Question(
+            val parsed = Question(
                 id = id,
                 question = question,
                 options = options,
@@ -133,8 +129,13 @@ object QuestionImport {
                 source = source,
                 core = core
             )
+            when {
+                id in bundledIds -> skippedBundled += id
+                id in userIds -> toUpdate += parsed
+                else -> toAdd += parsed
+            }
         }
-        return Preview(toAdd, duplicateExisting, duplicateInFile, errors)
+        return Preview(toAdd, toUpdate, skippedBundled, duplicateInFile, errors)
     }
 
     /** 기본 문제 은행을 앞에 두고, 같은 id의 사용자 문제는 빼 둔다. */
@@ -143,6 +144,9 @@ object QuestionImport {
         val extra = user.filter { seen.add(it.id) }
         return bundled + extra
     }
+
+    private fun failed(message: String) =
+        Preview(emptyList(), emptyList(), emptyList(), emptyList(), listOf(message))
 
     fun formatIds(ids: List<Int>): String {
         if (ids.size <= 12) return ids.joinToString(", ")

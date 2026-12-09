@@ -7,6 +7,7 @@ import kotlin.random.Random
 
 class QuizRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences("quiz_stats", Context.MODE_PRIVATE)
+    private val settings = context.getSharedPreferences("quiz_settings", Context.MODE_PRIVATE)
     private val userStore = UserQuestionStore(context)
     private var bundledQuestions: List<Question> = emptyList()
     private var userQuestions: List<Question> = emptyList()
@@ -59,16 +60,20 @@ class QuizRepository(private val context: Context) {
 
     fun getYearFactsData(): YearFactsData = yearFactsData
 
+    fun bundledQuestionIds(): Set<Int> = bundledQuestions.map { it.id }.toSet()
+
+    fun userQuestionIds(): Set<Int> = userQuestions.map { it.id }.toSet()
+
     fun takenQuestionIds(): Set<Int> = questions.map { it.id }.toSet()
 
     fun nextUserQuestionId(): Int = userStore.nextId(takenQuestionIds())
 
     fun previewImport(raw: String): QuestionImport.Preview =
-        QuestionImport.parse(raw, takenQuestionIds())
+        QuestionImport.parse(raw, bundledQuestionIds(), userQuestionIds())
 
     fun addUserQuestions(incoming: List<Question>) {
         if (incoming.isEmpty()) return
-        userStore.addAll(incoming)
+        userStore.upsertAll(incoming)
         reloadQuestions()
     }
 
@@ -81,28 +86,42 @@ class QuizRepository(private val context: Context) {
         reloadQuestions()
     }
 
+    fun availableSubjects(): List<String> {
+        val seen = LinkedHashSet<String>()
+        for (question in questions) {
+            val subject = question.subject?.trim().orEmpty()
+            if (subject.isNotEmpty()) seen += subject
+        }
+        return seen.toList()
+    }
+
+    /** null 이면 전체 과목. quiz_stats 와 분리해서 오답 초기화에 지워지지 않는다. */
+    fun lockScreenSubjects(): Set<String>? {
+        if (!settings.contains(KEY_SUBJECTS)) return null
+        return settings.getStringSet(KEY_SUBJECTS, emptySet())?.toSet()
+    }
+
+    fun setLockScreenSubjects(subjects: Set<String>?) {
+        val editor = settings.edit()
+        if (subjects == null) editor.remove(KEY_SUBJECTS) else editor.putStringSet(KEY_SUBJECTS, subjects)
+        editor.apply()
+    }
+
+    fun lockScreenPool(): List<Question> = QuestionPicker.pool(questions, lockScreenSubjects())
+
     // 오답 가중치 + 핵심(core) 가중치 기반 랜덤 문제 추출
     fun getNextQuestion(): Question? {
-        if (questions.isEmpty()) return null
-        if (questions.size == 1) return questions.first()
-
-        val weightedPool = mutableListOf<Question>()
-        for (q in questions) {
-            val wrongCount = getWrongCount(q.id)
-            val baseWeight = if (q.core) 2 else 1
-            val weight = baseWeight + (wrongCount * 3) // 오답 1회당 출제 확률 가중치 +3
-            repeat(weight) {
-                weightedPool.add(q)
-            }
-        }
-
-        var chosen = weightedPool[Random.nextInt(weightedPool.size)]
-        var attempts = 0
-        while (chosen.id == lastQuestionId && attempts < 10) {
-            chosen = weightedPool[Random.nextInt(weightedPool.size)]
-            attempts++
-        }
-        lastQuestionId = chosen.id
+        val pool = lockScreenPool()
+        val chosen = QuestionPicker.pick(
+            questions = pool,
+            weightOf = { question ->
+                val base = if (question.core) 2 else 1
+                base + getWrongCount(question.id).coerceAtLeast(0) * 3
+            },
+            avoidId = lastQuestionId,
+            nextInt = { bound -> Random.nextInt(bound) }
+        )
+        if (chosen != null) lastQuestionId = chosen.id
         return chosen
     }
 
@@ -133,5 +152,9 @@ class QuizRepository(private val context: Context) {
 
     fun resetAllStats() {
         prefs.edit().clear().apply()
+    }
+
+    companion object {
+        private const val KEY_SUBJECTS = "lock_screen_subjects"
     }
 }

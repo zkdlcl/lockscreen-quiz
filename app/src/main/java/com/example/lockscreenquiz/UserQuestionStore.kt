@@ -37,14 +37,15 @@ class UserQuestionStore(context: Context) {
         }
     }
 
-    fun addAll(incoming: List<Question>): List<Question> {
-        val current = load().toMutableList()
-        val ids = current.map { it.id }.toMutableSet()
-        for (question in incoming) {
-            if (ids.add(question.id)) current += question
-        }
-        save(current)
-        return current
+    /** 같은 id는 제자리에서 바꾸고, 새 id는 뒤에 붙인다. */
+    fun upsertAll(incoming: List<Question>): List<Question> {
+        if (incoming.isEmpty()) return load()
+        val byId = LinkedHashMap<Int, Question>()
+        for (question in load()) byId[question.id] = question
+        for (question in incoming) byId[question.id] = question
+        val saved = byId.values.toList()
+        save(saved)
+        return saved
     }
 
     fun delete(id: Int): List<Question> {

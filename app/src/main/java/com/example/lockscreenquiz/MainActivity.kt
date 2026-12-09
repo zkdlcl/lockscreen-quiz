@@ -72,6 +72,11 @@ class MainActivity : ComponentActivity() {
                     if (currentTab == "home") {
                         val allQuestions = remember(permTick, statsTick) { repository.getAllQuestions() }
                         val userCount = remember(permTick, statsTick) { repository.getUserQuestions().size }
+                        val poolCount = remember(permTick, statsTick) { repository.lockScreenPool().size }
+                        val subjectLabel = remember(permTick, statsTick) {
+                            val selected = repository.lockScreenSubjects()
+                            if (selected == null) "전체" else selected.joinToString(", ")
+                        }
                         val coreCount = remember(permTick, statsTick) { allQuestions.count { it.core } }
                         val wrongCount = remember(permTick, statsTick) { repository.getWrongQuestionsCount() }
 
@@ -122,6 +127,11 @@ class MainActivity : ComponentActivity() {
                                     )
                                     Text(
                                         text = "• 직접 추가: ${userCount}문항",
+                                        color = Color(0xFFB0BEC5),
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = "• 잠금화면 출제: ${poolCount}문항 ($subjectLabel)",
                                         color = Color(0xFFB0BEC5),
                                         fontSize = 13.sp
                                     )

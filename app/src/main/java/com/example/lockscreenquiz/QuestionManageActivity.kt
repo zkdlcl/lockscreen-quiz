@@ -3,6 +3,8 @@ package com.example.lockscreenquiz
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +53,8 @@ class QuestionManageActivity : ComponentActivity() {
     private var importText by mutableStateOf("")
     private var preview by mutableStateOf<QuestionImport.Preview?>(null)
     private var listTick by mutableIntStateOf(0)
+    private var loading by mutableStateOf(false)
+    private var statusNote by mutableStateOf<String?>(null)
 
     private val openJson = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -72,6 +77,9 @@ class QuestionManageActivity : ComponentActivity() {
                     onReview = { reviewImport(importText) },
                     onPickFile = { openJson.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     onCommitImport = { commitImport() },
+                    onDownload = { download(it) },
+                    loading = loading,
+                    statusNote = statusNote,
                     listTick = listTick,
                     onAdded = { listTick++ },
                     onDelete = { id ->
@@ -101,21 +109,93 @@ class QuestionManageActivity : ComponentActivity() {
     }
 
     private fun reviewImport(raw: String) {
+        if (loading) return
         repository.reloadQuestions()
-        preview = repository.previewImport(raw)
+        val bundled = repository.bundledQuestionIds()
+        val users = repository.userQuestionIds()
+        if (raw.length < 200_000) {
+            preview = QuestionImport.parse(raw, bundled, users)
+            return
+        }
+        loading = true
+        statusNote = "문항이 많아 검토하는 중…"
+        Thread {
+            val result = QuestionImport.parse(raw, bundled, users)
+            runOnUiThread {
+                loading = false
+                statusNote = null
+                preview = result
+            }
+        }.start()
+    }
+
+    private fun download(url: String) {
+        val target = url.trim()
+        if (!target.startsWith("https://") && !target.startsWith("http://")) {
+            toast("http 또는 https 주소여야 합니다.")
+            return
+        }
+        if (loading) return
+        loading = true
+        statusNote = "인터넷에서 받는 중…"
+        preview = null
+        Thread {
+            try {
+                val connection = (URL(target).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    connection.disconnect()
+                    throw java.io.IOException("HTTP $code")
+                }
+                val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                connection.disconnect()
+                if (text.isBlank()) throw java.io.IOException("빈 응답")
+                repository.reloadQuestions()
+                val result = QuestionImport.parse(
+                    text,
+                    repository.bundledQuestionIds(),
+                    repository.userQuestionIds()
+                )
+                runOnUiThread {
+                    loading = false
+                    preview = result
+                    statusNote = "인터넷에서 받았습니다. 아래 결과를 확인하고 반영하세요."
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    loading = false
+                    statusNote = null
+                    toast("받아오지 못했습니다. 인터넷 연결을 확인해 주세요. (${e.message ?: "오류"})")
+                }
+            }
+        }.start()
     }
 
     private fun commitImport() {
-        val adding = preview?.toAdd.orEmpty()
-        if (adding.isEmpty()) {
-            toast("추가할 문제가 없습니다.")
+        val applying = preview?.toApply.orEmpty()
+        if (applying.isEmpty() || loading) {
+            toast("반영할 문제가 없습니다.")
             return
         }
-        repository.addUserQuestions(adding)
-        listTick++
-        preview = null
-        importText = ""
-        toast("${adding.size}문항을 추가했습니다. 잠금화면 퀴즈에도 나옵니다.")
+        loading = true
+        statusNote = "${applying.size}문항을 저장하는 중…"
+        Thread {
+            repository.addUserQuestions(applying)
+            runOnUiThread {
+                loading = false
+                listTick++
+                preview = null
+                importText = ""
+                statusNote = null
+                toast("${applying.size}문항을 반영했습니다. 잠금화면 퀴즈에도 나옵니다.")
+            }
+        }.start()
     }
 
     private fun toast(message: String) {
@@ -132,6 +212,9 @@ private fun ManageScreen(
     onReview: () -> Unit,
     onPickFile: () -> Unit,
     onCommitImport: () -> Unit,
+    onDownload: (String) -> Unit,
+    loading: Boolean,
+    statusNote: String?,
     listTick: Int,
     onAdded: () -> Unit,
     onDelete: (Int) -> Unit,
@@ -161,10 +244,14 @@ private fun ManageScreen(
             fontSize = 13.sp
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             ModeChip("가져오기", mode == "import") { mode = "import" }
             ModeChip("직접 입력", mode == "form") { mode = "form" }
             ModeChip("목록 ${userQuestions.size}", mode == "list") { mode = "list" }
+            ModeChip("출제 과목", mode == "subjects") { mode = "subjects" }
         }
         Spacer(Modifier.height(12.dp))
         when (mode) {
@@ -181,6 +268,11 @@ private fun ManageScreen(
                 modifier = Modifier.weight(1f),
                 onDelete = { pendingDelete = it }
             )
+            "subjects" -> SubjectFilter(
+                repository = repository,
+                listTick = listTick,
+                modifier = Modifier.weight(1f)
+            )
             else -> ImportPane(
                 text = importText,
                 onText = onImportText,
@@ -188,6 +280,9 @@ private fun ManageScreen(
                 onReview = onReview,
                 onPickFile = onPickFile,
                 onCommit = onCommitImport,
+                onDownload = onDownload,
+                loading = loading,
+                statusNote = statusNote,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -225,14 +320,39 @@ private fun ImportPane(
     onReview: () -> Unit,
     onPickFile: () -> Unit,
     onCommit: () -> Unit,
+    onDownload: (String) -> Unit,
+    loading: Boolean,
+    statusNote: String?,
     modifier: Modifier
 ) {
+    var url by remember { mutableStateOf(QuestionImport.DEFAULT_EXPORT_URL) }
+    val applyCount = preview?.toApply?.size ?: 0
     Column(modifier = modifier.verticalScroll(rememberScrollState()).imePadding()) {
         Text(
-            "regulation-study-app에서 내보낸 JSON을 붙여 넣거나 .json 파일을 선택합니다. 문제 객체 하나 또는 배열을 받습니다.",
+            "인터넷에서 받거나, JSON을 붙여 넣거나, .json 파일을 선택합니다. 같은 번호는 새로 만들지 않고 내용을 갱신합니다.",
             color = Color(0xFFB0BEC5),
             fontSize = 13.sp
         )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("인터넷 주소") },
+            singleLine = true
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { onDownload(url) },
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (loading) "받는 중…" else "인터넷에서 불러오기") }
+        if (statusNote != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(statusNote, color = Color(0xFF90CAF9), fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("또는 JSON을 직접 넣습니다. sourceId 같은 추가 항목은 무시합니다.", color = Color(0xFFB0BEC5), fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = text,
@@ -253,22 +373,82 @@ private fun ImportPane(
                     preview.summaryLines().forEach { line ->
                         Text(line, color = Color.White, fontSize = 14.sp)
                     }
-                    preview.errors.forEach { line ->
+                    preview.errors.take(8).forEach { line ->
                         Spacer(Modifier.height(4.dp))
                         Text("• $line", color = Color(0xFFEF9A9A), fontSize = 13.sp)
+                    }
+                    if (preview.errors.size > 8) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("외 오류 ${preview.errors.size - 8}건", color = Color(0xFFEF9A9A), fontSize = 13.sp)
                     }
                 }
             }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onCommit,
-                enabled = preview.toAdd.isNotEmpty(),
+                enabled = applyCount > 0 && !loading,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (preview.toAdd.isEmpty()) "추가할 문제가 없습니다" else "${preview.toAdd.size}문항 추가")
+                Text(if (applyCount == 0) "반영할 문제가 없습니다" else "${applyCount}문항 반영")
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SubjectFilter(
+    repository: QuizRepository,
+    listTick: Int,
+    modifier: Modifier
+) {
+    val subjects = remember(listTick) { repository.availableSubjects() }
+    var selected by remember(listTick) { mutableStateOf(repository.lockScreenSubjects()) }
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        Text(
+            "잠금화면에 낼 과목입니다. 전체는 모든 과목입니다. 과목을 하나 누르면 그 과목만 나옵니다. 고른 과목에 문제가 없으면 전체로 돌아갑니다.",
+            color = Color(0xFFB0BEC5),
+            fontSize = 13.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "지금 출제 후보: ${repository.lockScreenPool().size}문항",
+            color = Color(0xFF90CAF9),
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        FilterChip(
+            selected = selected == null,
+            onClick = {
+                repository.setLockScreenSubjects(null)
+                selected = null
+            },
+            label = { Text("전체") }
+        )
+        subjects.forEach { subject ->
+            Spacer(Modifier.height(6.dp))
+            val on = selected?.contains(subject) == true
+            FilterChip(
+                selected = on,
+                onClick = {
+                    val next = if (selected == null) {
+                        setOf(subject)
+                    } else if (subject in selected!!) {
+                        selected!! - subject
+                    } else {
+                        selected!! + subject
+                    }
+                    val stored = if (next.isEmpty() || next.size == subjects.size) null else next
+                    repository.setLockScreenSubjects(stored)
+                    selected = stored
+                },
+                label = { Text(subject) }
+            )
+        }
+        if (subjects.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("아직 과목이 있는 문제가 없습니다.", color = Color(0xFFB0BEC5))
+        }
     }
 }
 
