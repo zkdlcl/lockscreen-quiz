@@ -555,6 +555,26 @@ const rawBank = JSON.parse(fs.readFileSync(bankPath, "utf8"))
 const bank = api.normalizeQuestions(rawBank)
 assert.strictEqual(bank.length, rawBank.length)
 assert.ok(bank.length > 0)
+const removedRevisionIds = [81, 82, 84, 86, 87, 88, 89, 90, 91, 92]
+const bankIds = {}
+bank.forEach(item => { bankIds[item.id] = true })
+removedRevisionIds.forEach(id => {
+  assert.ok(!bankIds[id], "revision-year question " + id + " must stay out of the quiz")
+})
+const bannedRevisionPhrases = [
+  "전문개정된 연도",
+  "가장 최근 개정된 연도",
+  "법률 제3988호",
+  "법률 제25호",
+  "법률 제21065호",
+  "제정·시행된 연도",
+  "기금관리 시행규칙"
+]
+bank.forEach(item => {
+  bannedRevisionPhrases.forEach(phrase => {
+    assert.ok(item.question.indexOf(phrase) < 0, item.id + " still asks: " + phrase)
+  })
+})
 let weightSum = 0
 let coreCount = 0
 bank.forEach(item => {
