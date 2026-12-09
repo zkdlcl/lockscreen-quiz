@@ -43,9 +43,15 @@ class QuizActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::repository.isInitialized) repository.reloadQuestions()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (::repository.isInitialized) repository.reloadQuestions()
         newQuestionTrigger++
     }
 

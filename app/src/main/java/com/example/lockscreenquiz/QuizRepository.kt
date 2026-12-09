@@ -7,6 +7,9 @@ import kotlin.random.Random
 
 class QuizRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences("quiz_stats", Context.MODE_PRIVATE)
+    private val userStore = UserQuestionStore(context)
+    private var bundledQuestions: List<Question> = emptyList()
+    private var userQuestions: List<Question> = emptyList()
     private var questions: List<Question> = emptyList()
     private var yearFactsData: YearFactsData = YearFactsData()
     private var lastQuestionId: Int = -1
@@ -16,15 +19,26 @@ class QuizRepository(private val context: Context) {
         loadYearFacts()
     }
 
+    fun reloadQuestions() {
+        loadQuestions()
+    }
+
     private fun loadQuestions() {
-        try {
+        bundledQuestions = readBundledQuestions()
+        userQuestions = userStore.load()
+        questions = QuestionImport.merge(bundledQuestions, userQuestions)
+    }
+
+    private fun readBundledQuestions(): List<Question> {
+        return try {
             val jsonString = context.assets.open("questions.json")
                 .bufferedReader()
                 .use { it.readText() }
             val listType = object : TypeToken<List<Question>>() {}.type
-            questions = Gson().fromJson(jsonString, listType)
+            Gson().fromJson<List<Question>>(jsonString, listType) ?: emptyList()
         } catch (e: Exception) {
             e.printStackTrace()
+            emptyList()
         }
     }
 
@@ -41,7 +55,31 @@ class QuizRepository(private val context: Context) {
 
     fun getAllQuestions(): List<Question> = questions
 
+    fun getUserQuestions(): List<Question> = userQuestions
+
     fun getYearFactsData(): YearFactsData = yearFactsData
+
+    fun takenQuestionIds(): Set<Int> = questions.map { it.id }.toSet()
+
+    fun nextUserQuestionId(): Int = userStore.nextId(takenQuestionIds())
+
+    fun previewImport(raw: String): QuestionImport.Preview =
+        QuestionImport.parse(raw, takenQuestionIds())
+
+    fun addUserQuestions(incoming: List<Question>) {
+        if (incoming.isEmpty()) return
+        userStore.addAll(incoming)
+        reloadQuestions()
+    }
+
+    fun addUserQuestion(question: Question) {
+        addUserQuestions(listOf(question))
+    }
+
+    fun deleteUserQuestion(id: Int) {
+        userStore.delete(id)
+        reloadQuestions()
+    }
 
     // 오답 가중치 + 핵심(core) 가중치 기반 랜덤 문제 추출
     fun getNextQuestion(): Question? {

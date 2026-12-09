@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,9 +34,11 @@ class MainActivity : ComponentActivity() {
 
     // 권한 화면에서 돌아오면 값이 바뀌어 단계 버튼 상태를 다시 계산한다.
     private var permTick by mutableStateOf(0)
+    private lateinit var repository: QuizRepository
 
     override fun onResume() {
         super.onResume()
+        if (::repository.isInitialized) repository.reloadQuestions()
         permTick++
     }
 
@@ -54,7 +58,7 @@ class MainActivity : ComponentActivity() {
             ServiceStarter.start(this)
         }
 
-        val repository = QuizRepository(this)
+        repository = QuizRepository(this)
 
         setContent {
             MaterialTheme {
@@ -66,15 +70,16 @@ class MainActivity : ComponentActivity() {
                     color = Color(0xFF121212)
                 ) {
                     if (currentTab == "home") {
-                        val allQuestions = remember(statsTick) { repository.getAllQuestions() }
-                        val coreCount = remember(statsTick) { allQuestions.count { it.core } }
-                        val wrongCount = remember(statsTick) { repository.getWrongQuestionsCount() }
+                        val allQuestions = remember(permTick, statsTick) { repository.getAllQuestions() }
+                        val userCount = remember(permTick, statsTick) { repository.getUserQuestions().size }
+                        val coreCount = remember(permTick, statsTick) { allQuestions.count { it.core } }
+                        val wrongCount = remember(permTick, statsTick) { repository.getWrongQuestionsCount() }
 
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
                                 .padding(24.dp),
-                            verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
@@ -112,6 +117,11 @@ class MainActivity : ComponentActivity() {
                                     )
                                     Text(
                                         text = "• 연도·법령 팩트 카드: ${repository.getYearFactsData().facts.size}개 + 보충 ${repository.getYearFactsData().notInQuiz.size}개",
+                                        color = Color(0xFFB0BEC5),
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = "• 직접 추가: ${userCount}문항",
                                         color = Color(0xFFB0BEC5),
                                         fontSize = 13.sp
                                     )
@@ -205,6 +215,17 @@ class MainActivity : ComponentActivity() {
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B))
                             ) {
                                 Text("퀴즈 화면 즉시 풀기 (${allQuestions.size}문항)", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            OutlinedButton(
+                                onClick = {
+                                    startActivity(Intent(this@MainActivity, QuestionManageActivity::class.java))
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Text("기출·추가 문제 관리", color = Color(0xFF90CAF9))
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))

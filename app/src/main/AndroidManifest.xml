@@ -27,6 +27,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".QuestionManageActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 잠금화면 위에 팝업될 퀴즈 액티비티 -->
         <activity
             android:name=".QuizActivity"

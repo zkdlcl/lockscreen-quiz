@@ -1,0 +1,214 @@
+package com.example.lockscreenquiz
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+
+/**
+ * 붙여넣기·파일로 받은 JSON을 검증한다.
+ * 형식은 assets/questions.json 과 같다. 객체 하나 또는 배열.
+ */
+object QuestionImport {
+    data class Preview(
+        val toAdd: List<Question>,
+        val duplicateExistingIds: List<Int>,
+        val duplicateInFileIds: List<Int>,
+        val errors: List<String>
+    ) {
+        fun summaryLines(): List<String> {
+            val lines = mutableListOf("추가할 문제: ${toAdd.size}문항")
+            if (duplicateExistingIds.isNotEmpty()) {
+                lines += "이미 있는 번호라 건너뜀: ${formatIds(duplicateExistingIds)}"
+            }
+            if (duplicateInFileIds.isNotEmpty()) {
+                lines += "파일 안에서 같은 번호가 또 나와 건너뜀: ${formatIds(duplicateInFileIds)}"
+            }
+            if (toAdd.isEmpty() && errors.isEmpty()) {
+                lines += "추가할 새 문제가 없습니다."
+            }
+            return lines
+        }
+    }
+
+    fun parse(raw: String, existingIds: Set<Int>): Preview {
+        val text = raw.trim().removePrefix("\uFEFF")
+        if (text.isEmpty()) {
+            return Preview(emptyList(), emptyList(), emptyList(), listOf("JSON이 비어 있습니다."))
+        }
+        val root = try {
+            JsonParser.parseString(text)
+        } catch (e: Exception) {
+            return Preview(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                listOf("JSON 형식이 올바르지 않습니다. 문제 객체 { } 하나 또는 배열 [ ] 이어야 합니다.")
+            )
+        }
+        val array = when {
+            root.isJsonArray -> root.asJsonArray
+            root.isJsonObject -> JsonArray().apply { add(root) }
+            else -> return Preview(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                listOf("문제 객체 하나 또는 배열이어야 합니다.")
+            )
+        }
+        if (array.size() == 0) {
+            return Preview(emptyList(), emptyList(), emptyList(), listOf("문제 배열이 비어 있습니다."))
+        }
+
+        val toAdd = mutableListOf<Question>()
+        val duplicateExisting = mutableListOf<Int>()
+        val duplicateInFile = mutableListOf<Int>()
+        val errors = mutableListOf<String>()
+        val seen = existingIds.toMutableSet()
+
+        for (index in 0 until array.size()) {
+            val element = array[index]
+            val label = "${index + 1}번째"
+            if (!element.isJsonObject) {
+                errors += "$label 항목이 객체가 아닙니다."
+                continue
+            }
+            val obj = element.asJsonObject
+            val id = readId(obj.get("id"))
+            if (id == null) {
+                errors += "$label 문제: id는 1 이상의 정수여야 합니다."
+                continue
+            }
+            val question = readText(obj, "question")
+            if (question == null) {
+                errors += "id $id: question은 비어 있지 않은 문자열이어야 합니다."
+                continue
+            }
+            val options = readOptions(obj.get("options"))
+            if (options == null) {
+                errors += "id $id: options는 2개 이상의 비어 있지 않은 문자열 배열이어야 합니다."
+                continue
+            }
+            val answer = readInt(obj.get("answer"))
+            if (answer == null || answer !in options.indices) {
+                val shown = obj.get("answer")?.toString() ?: "없음"
+                errors += "id $id: answer는 0부터 시작하는 정답 번호여야 합니다. 보기가 ${options.size}개이므로 0~${options.size - 1}만 가능합니다. (받은 값: $shown)"
+                continue
+            }
+            val explanation = readOptionalText(obj, "explanation")
+            if (explanation == null) {
+                errors += "id $id: explanation은 문자열이어야 합니다."
+                continue
+            }
+            val subject = when (val read = readNullableText(obj, "subject")) {
+                is OptionalField.Invalid -> {
+                    errors += "id $id: subject는 문자열이어야 합니다."
+                    continue
+                }
+                is OptionalField.Value -> read.text
+            }
+            val source = when (val read = readNullableText(obj, "source")) {
+                is OptionalField.Invalid -> {
+                    errors += "id $id: source는 문자열이어야 합니다."
+                    continue
+                }
+                is OptionalField.Value -> read.text
+            }
+            val core = readCore(obj.get("core"))
+            if (core == null) {
+                errors += "id $id: core는 true 또는 false 여야 합니다."
+                continue
+            }
+            if (!seen.add(id)) {
+                if (id in existingIds) duplicateExisting += id else duplicateInFile += id
+                continue
+            }
+            toAdd += Question(
+                id = id,
+                question = question,
+                options = options,
+                answer = answer,
+                explanation = explanation,
+                subject = subject,
+                source = source,
+                core = core
+            )
+        }
+        return Preview(toAdd, duplicateExisting, duplicateInFile, errors)
+    }
+
+    /** 기본 문제 은행을 앞에 두고, 같은 id의 사용자 문제는 빼 둔다. */
+    fun merge(bundled: List<Question>, user: List<Question>): List<Question> {
+        val seen = bundled.map { it.id }.toMutableSet()
+        val extra = user.filter { seen.add(it.id) }
+        return bundled + extra
+    }
+
+    fun formatIds(ids: List<Int>): String {
+        if (ids.size <= 12) return ids.joinToString(", ")
+        return ids.take(12).joinToString(", ") + " 외 ${ids.size - 12}개"
+    }
+
+    private fun readId(element: JsonElement?): Int? {
+        val n = readInt(element) ?: return null
+        return if (n >= 1) n else null
+    }
+
+    private fun readInt(element: JsonElement?): Int? {
+        if (element == null || element.isJsonNull || !element.isJsonPrimitive) return null
+        val primitive = element.asJsonPrimitive
+        if (!primitive.isNumber) return null
+        val asDouble = primitive.asDouble
+        if (asDouble % 1.0 != 0.0) return null
+        val asLong = primitive.asLong
+        if (asLong > Int.MAX_VALUE || asLong < Int.MIN_VALUE) return null
+        return asLong.toInt()
+    }
+
+    private fun readText(obj: JsonObject, key: String): String? {
+        val element = obj.get(key) ?: return null
+        if (!element.isJsonPrimitive || !element.asJsonPrimitive.isString) return null
+        val text = element.asString.trim()
+        return text.ifEmpty { null }
+    }
+
+    private fun readOptionalText(obj: JsonObject, key: String): String? {
+        if (!obj.has(key) || obj.get(key).isJsonNull) return ""
+        val element = obj.get(key)
+        if (!element.isJsonPrimitive || !element.asJsonPrimitive.isString) return null
+        return element.asString.trim()
+    }
+
+    private sealed class OptionalField {
+        data class Value(val text: String?) : OptionalField()
+        data object Invalid : OptionalField()
+    }
+
+    private fun readNullableText(obj: JsonObject, key: String): OptionalField {
+        if (!obj.has(key) || obj.get(key).isJsonNull) return OptionalField.Value(null)
+        val element = obj.get(key)
+        if (!element.isJsonPrimitive || !element.asJsonPrimitive.isString) return OptionalField.Invalid
+        val text = element.asString.trim()
+        return OptionalField.Value(text.ifEmpty { null })
+    }
+
+    private fun readOptions(element: JsonElement?): List<String>? {
+        if (element == null || !element.isJsonArray) return null
+        val array = element.asJsonArray
+        if (array.size() < 2) return null
+        val options = mutableListOf<String>()
+        for (item in array) {
+            if (!item.isJsonPrimitive || !item.asJsonPrimitive.isString) return null
+            val text = item.asString.trim()
+            if (text.isEmpty()) return null
+            options += text
+        }
+        return options
+    }
+
+    private fun readCore(element: JsonElement?): Boolean? {
+        if (element == null || element.isJsonNull) return false
+        if (!element.isJsonPrimitive || !element.asJsonPrimitive.isBoolean) return null
+        return element.asBoolean
+    }
+}
