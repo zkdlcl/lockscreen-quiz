@@ -39,6 +39,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::repository.isInitialized) repository.reloadQuestions()
+        if (ServiceStarter.isEnabled(this) && Settings.canDrawOverlays(this)) {
+            ServiceStarter.ensureRunning(this)
+        }
         permTick++
     }
 
@@ -149,7 +152,9 @@ class MainActivity : ComponentActivity() {
                             // 설정 화면에서 돌아올 때마다(onResume) 다시 확인한다.
                             val overlayOk = remember(permTick) { Settings.canDrawOverlays(this@MainActivity) }
                             val batteryOk = remember(permTick) { isIgnoringBatteryOptimizations() }
-                            val serviceOn = remember(permTick) { ServiceStarter.isEnabled(this@MainActivity) }
+                            val serviceEnabled = remember(permTick) { ServiceStarter.isEnabled(this@MainActivity) }
+                            val serviceRunning = remember(permTick) { ServiceStarter.isServiceRunning(this@MainActivity) }
+                            val notificationsOk = remember(permTick) { areQuizNotificationsEnabled() }
 
                             Button(
                                 onClick = { checkOverlayPermission() },
@@ -187,23 +192,74 @@ class MainActivity : ComponentActivity() {
                                 onClick = { startQuizService() },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (serviceOn) Color(0xFF2E7D32) else Color(0xFF1976D2)
+                                    containerColor = when {
+                                        serviceEnabled && serviceRunning -> Color(0xFF2E7D32)
+                                        serviceEnabled -> Color(0xFFE65100)
+                                        else -> Color(0xFF1976D2)
+                                    }
                                 )
                             ) {
                                 Text(
-                                    if (serviceOn) "3단계: 잠금화면 퀴즈 ✓ 작동 중" else "3단계: 잠금화면 퀴즈 서비스 시작 (ON)",
+                                    when {
+                                        serviceEnabled && serviceRunning -> "3단계: 잠금화면 퀴즈 ✓ 작동 중"
+                                        serviceEnabled -> "3단계: 켜 두었지만 서비스가 멈춤 · 다시 시작"
+                                        else -> "3단계: 잠금화면 퀴즈 서비스 시작 (ON)"
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
 
-                            if (serviceOn && !batteryOk) {
+                            if (serviceEnabled && serviceRunning) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    "상태 표시줄의 '잠금화면 퀴즈 켜짐' 알림이 있어야 유지됩니다. 알림을 끄거나 앱을 강제 종료하면 퀴즈가 멈춥니다.",
+                                    color = Color(0xFFB0BEC5),
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            if (serviceEnabled && !serviceRunning) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    "서비스가 꺼져 있어 화면을 켜도 퀴즈가 나오지 않습니다. 위 버튼으로 다시 시작합니다.",
+                                    color = Color(0xFFEF9A9A),
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            if (serviceEnabled && !batteryOk) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     "⚠ 배터리 최적화가 켜져 있어 퀴즈가 저절로 꺼질 수 있습니다. 2단계를 허용해 주세요.",
                                     color = Color(0xFFEF9A9A),
                                     fontSize = 12.sp
                                 )
+                            }
+
+                            if (serviceEnabled && !notificationsOk) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    "⚠ 알림이 꺼져 있습니다. 알림을 허용해야 퀴즈 서비스가 유지됩니다.",
+                                    color = Color(0xFFEF9A9A),
+                                    fontSize = 12.sp
+                                )
+                                TextButton(onClick = { openNotificationSettings() }) {
+                                    Text("알림 설정 열기", color = Color(0xFF90CAF9), fontSize = 12.sp)
+                                }
+                            }
+
+                            if (serviceEnabled) {
+                                TextButton(onClick = {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "삼성 폰이면 배터리에서 이 앱을 '제한 없음' 또는 '절전 안 함'으로 바꿔 주세요.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    ServiceStarter.openAggressiveBatterySettings(this@MainActivity)
+                                }) {
+                                    Text("휴대폰 절전·배터리 설정 열기", color = Color(0xFF90CAF9), fontSize = 12.sp)
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -324,11 +380,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopQuizService() {
-        ServiceStarter.setEnabled(this, false)
-        val serviceIntent = Intent(this, LockScreenService::class.java)
-        stopService(serviceIntent)
+        ServiceStarter.stop(this)
         permTick++
         Toast.makeText(this, "서비스가 중지되었습니다.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun areQuizNotificationsEnabled(): Boolean {
+        val manager = getSystemService(android.app.NotificationManager::class.java) ?: return true
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel("lockscreen_quiz_channel_v2")
+            if (channel != null && channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }
     }
 }
 
