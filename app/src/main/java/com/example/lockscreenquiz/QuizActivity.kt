@@ -167,6 +167,7 @@ fun QuizScreen(
     var selectedOption by remember(triggerKey) { mutableStateOf<Int?>(null) }
     var isSubmitted by remember(triggerKey) { mutableStateOf(false) }
     var headerTaps by remember { mutableIntStateOf(0) }
+    var excludedNote by remember(triggerKey) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val locked = strict && !solved
     BackHandler(enabled = locked) { }
@@ -377,6 +378,36 @@ fun QuizScreen(
                                 fontSize = 12.sp
                             )
                         }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = {
+                                repository.excludeQuestion(question.id)
+                                val alreadyRight = selectedOption == question.answer
+                                if (locked && !alreadyRight) {
+                                    val next = repository.getNextQuestion()
+                                    if (next == null) {
+                                        onUnlock()
+                                    } else {
+                                        currentQuestion = next
+                                        selectedOption = null
+                                        isSubmitted = false
+                                        excludedNote = false
+                                    }
+                                } else {
+                                    excludedNote = true
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                        ) {
+                            Text("이 문제 제외", color = Color(0xFF90A4AE), fontSize = 13.sp)
+                        }
+                        if (excludedNote) {
+                            Text(
+                                "제외했습니다. 다음 문제부터 잠금화면에 나오지 않습니다.",
+                                color = Color(0xFFB0BEC5),
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             }
@@ -396,6 +427,7 @@ fun QuizScreen(
                     currentQuestion = repository.getNextQuestion()
                     selectedOption = null
                     isSubmitted = false
+                    excludedNote = false
                 },
                 modifier = Modifier.weight(1f).height(52.dp)
             ) {

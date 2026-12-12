@@ -18,29 +18,44 @@ object QuestionImport {
         val toUpdate: List<Question>,
         val skippedBundledIds: List<Int>,
         val duplicateInFileIds: List<Int>,
-        val errors: List<String>
+        val errors: List<String>,
+        val toRemove: List<Question> = emptyList(),
+        val skippedKeptIds: List<Int> = emptyList(),
+        val urlSync: Boolean = false
     ) {
         val toApply: List<Question> get() = toAdd + toUpdate
+        val hasChanges: Boolean get() = toApply.isNotEmpty() || toRemove.isNotEmpty()
 
         fun summaryLines(): List<String> {
             val lines = mutableListOf(
                 "새로 추가: ${toAdd.size}문항",
                 "같은 번호 갱신: ${toUpdate.size}문항"
             )
+            if (urlSync) {
+                lines += "인터넷 목록에서 빠져 삭제: ${toRemove.size}문항"
+            }
             if (skippedBundledIds.isNotEmpty()) {
                 lines += "기본 문제와 번호가 같아 건너뜀: ${formatIds(skippedBundledIds)}"
+            }
+            if (skippedKeptIds.isNotEmpty()) {
+                lines += "직접 입력·파일 문제라 그대로 둠: ${formatIds(skippedKeptIds)}"
             }
             if (duplicateInFileIds.isNotEmpty()) {
                 lines += "파일 안에서 같은 번호가 또 나와 건너뜀: ${formatIds(duplicateInFileIds)}"
             }
-            if (toApply.isEmpty() && errors.isEmpty()) {
+            if (!hasChanges && errors.isEmpty()) {
                 lines += "반영할 문제가 없습니다."
             }
             return lines
         }
     }
 
-    fun parse(raw: String, bundledIds: Set<Int>, userIds: Set<Int> = emptySet()): Preview {
+    fun parse(
+        raw: String,
+        bundledIds: Set<Int>,
+        userIds: Set<Int> = emptySet(),
+        origin: String? = null
+    ): Preview {
         val text = raw.trim().removePrefix("\uFEFF")
         if (text.isEmpty()) return failed("JSON이 비어 있습니다.")
         val root = try {
@@ -110,6 +125,20 @@ object QuestionImport {
                 }
                 is OptionalField.Value -> read.text
             }
+            val category = when (val read = readNullableText(obj, "category")) {
+                is OptionalField.Invalid -> {
+                    errors += "id $id: category는 문자열이어야 합니다."
+                    continue
+                }
+                is OptionalField.Value -> read.text
+            }
+            val sourceId = when (val read = readNullableText(obj, "sourceId")) {
+                is OptionalField.Invalid -> {
+                    errors += "id $id: sourceId는 문자열이어야 합니다."
+                    continue
+                }
+                is OptionalField.Value -> read.text
+            }
             val core = readCore(obj.get("core"))
             if (core == null) {
                 errors += "id $id: core는 true 또는 false 여야 합니다."
@@ -127,7 +156,10 @@ object QuestionImport {
                 explanation = explanation,
                 subject = subject,
                 source = source,
-                core = core
+                core = core,
+                category = category,
+                origin = origin,
+                sourceId = sourceId
             )
             when {
                 id in bundledIds -> skippedBundled += id
@@ -143,6 +175,32 @@ object QuestionImport {
         val seen = bundled.map { it.id }.toMutableSet()
         val extra = user.filter { seen.add(it.id) }
         return bundled + extra
+    }
+
+    /**
+     * 인터넷에서 받은 목록으로 맞춘다.
+     * origin 이 url 이거나 비어 있는 예전 가져오기만 지우고, 직접 입력·파일 문제는 남긴다.
+     */
+    fun urlSyncPreview(parsed: Preview, existing: List<Question>): Preview {
+        val keptIds = existing
+            .filter { it.origin == SourceGroups.ORIGIN_MANUAL || it.origin == SourceGroups.ORIGIN_FILE }
+            .map { it.id }
+            .toSet()
+        val incoming = parsed.toAdd + parsed.toUpdate
+        val incomingIds = incoming.map { it.id }.toSet()
+        val toAdd = parsed.toAdd.filter { it.id !in keptIds }
+        val toUpdate = parsed.toUpdate.filter { it.id !in keptIds }
+        val skippedKept = incoming.filter { it.id in keptIds }.map { it.id }
+        val toRemove = existing.filter { question ->
+            SourceGroups.urlManaged(question) && question.id !in incomingIds
+        }
+        return parsed.copy(
+            toAdd = toAdd,
+            toUpdate = toUpdate,
+            toRemove = toRemove,
+            skippedKeptIds = skippedKept,
+            urlSync = true
+        )
     }
 
     private fun failed(message: String) =

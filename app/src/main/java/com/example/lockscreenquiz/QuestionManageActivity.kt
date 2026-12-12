@@ -87,6 +87,11 @@ class QuestionManageActivity : ComponentActivity() {
                         listTick++
                         toast("문제를 삭제했습니다.")
                     },
+                    onRestore = { id ->
+                        repository.restoreQuestion(id)
+                        listTick++
+                        toast("문제를 다시 출제합니다.")
+                    },
                     onClose = { finish() }
                 )
             }
@@ -114,13 +119,13 @@ class QuestionManageActivity : ComponentActivity() {
         val bundled = repository.bundledQuestionIds()
         val users = repository.userQuestionIds()
         if (raw.length < 200_000) {
-            preview = QuestionImport.parse(raw, bundled, users)
+            preview = QuestionImport.parse(raw, bundled, users, SourceGroups.ORIGIN_FILE)
             return
         }
         loading = true
         statusNote = "문항이 많아 검토하는 중…"
         Thread {
-            val result = QuestionImport.parse(raw, bundled, users)
+            val result = QuestionImport.parse(raw, bundled, users, SourceGroups.ORIGIN_FILE)
             runOnUiThread {
                 loading = false
                 statusNote = null
@@ -157,11 +162,7 @@ class QuestionManageActivity : ComponentActivity() {
                 connection.disconnect()
                 if (text.isBlank()) throw java.io.IOException("빈 응답")
                 repository.reloadQuestions()
-                val result = QuestionImport.parse(
-                    text,
-                    repository.bundledQuestionIds(),
-                    repository.userQuestionIds()
-                )
+                val result = repository.previewUrlImport(text)
                 runOnUiThread {
                     loading = false
                     preview = result
@@ -178,24 +179,42 @@ class QuestionManageActivity : ComponentActivity() {
     }
 
     private fun commitImport() {
-        val applying = preview?.toApply.orEmpty()
-        if (applying.isEmpty() || loading) {
+        val current = preview
+        if (current == null || !current.hasChanges || loading) {
             toast("반영할 문제가 없습니다.")
             return
         }
         loading = true
-        statusNote = "${applying.size}문항을 저장하는 중…"
+        val removing = current.toRemove.size
+        statusNote = if (current.urlSync && removing > 0) {
+            "추가·갱신 ${current.toApply.size}문항, 삭제 ${removing}문항을 저장하는 중…"
+        } else {
+            "${current.toApply.size}문항을 저장하는 중…"
+        }
         Thread {
-            repository.addUserQuestions(applying)
+            repository.applyImport(current)
             runOnUiThread {
                 loading = false
                 listTick++
                 preview = null
                 importText = ""
                 statusNote = null
-                toast("${applying.size}문항을 반영했습니다. 잠금화면 퀴즈에도 나옵니다.")
+                val done = if (current.urlSync) {
+                    "추가 ${current.toAdd.size}, 갱신 ${current.toUpdate.size}, 삭제 ${current.toRemove.size}문항을 반영했습니다."
+                } else {
+                    "${current.toApply.size}문항을 반영했습니다. 잠금화면 퀴즈에도 나옵니다."
+                }
+                toast(done)
             }
         }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::repository.isInitialized) {
+            repository.reloadQuestions()
+            listTick++
+        }
     }
 
     private fun toast(message: String) {
@@ -218,6 +237,7 @@ private fun ManageScreen(
     listTick: Int,
     onAdded: () -> Unit,
     onDelete: (Int) -> Unit,
+    onRestore: (Int) -> Unit,
     onClose: () -> Unit
 ) {
     var mode by remember { mutableStateOf("import") }
@@ -251,7 +271,8 @@ private fun ManageScreen(
             ModeChip("가져오기", mode == "import") { mode = "import" }
             ModeChip("직접 입력", mode == "form") { mode = "form" }
             ModeChip("목록 ${userQuestions.size}", mode == "list") { mode = "list" }
-            ModeChip("출제 과목", mode == "subjects") { mode = "subjects" }
+            ModeChip("출제 범위", mode == "subjects") { mode = "subjects" }
+            ModeChip("제외 ${repository.excludedIds().size}", mode == "excluded") { mode = "excluded" }
         }
         Spacer(Modifier.height(12.dp))
         when (mode) {
@@ -272,6 +293,11 @@ private fun ManageScreen(
                 repository = repository,
                 listTick = listTick,
                 modifier = Modifier.weight(1f)
+            )
+            "excluded" -> ExcludedList(
+                questions = remember(listTick) { repository.excludedQuestions() },
+                modifier = Modifier.weight(1f),
+                onRestore = onRestore
             )
             else -> ImportPane(
                 text = importText,
@@ -326,10 +352,10 @@ private fun ImportPane(
     modifier: Modifier
 ) {
     var url by remember { mutableStateOf(QuestionImport.DEFAULT_EXPORT_URL) }
-    val applyCount = preview?.toApply?.size ?: 0
+    val canApply = preview?.hasChanges == true
     Column(modifier = modifier.verticalScroll(rememberScrollState()).imePadding()) {
         Text(
-            "인터넷에서 받거나, JSON을 붙여 넣거나, .json 파일을 선택합니다. 같은 번호는 새로 만들지 않고 내용을 갱신합니다.",
+            "인터넷에서 받으면 그 목록에 맞춰 예전 인터넷 문제를 정리합니다. 직접 입력하거나 파일로 넣은 문제는 지우지 않습니다. 붙여넣기와 파일은 같은 번호만 갱신합니다.",
             color = Color(0xFFB0BEC5),
             fontSize = 13.sp
         )
@@ -386,14 +412,23 @@ private fun ImportPane(
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onCommit,
-                enabled = applyCount > 0 && !loading,
+                enabled = canApply && !loading,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (applyCount == 0) "반영할 문제가 없습니다" else "${applyCount}문항 반영")
+                Text(applyLabel(preview))
             }
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+private fun applyLabel(preview: QuestionImport.Preview): String {
+    val apply = preview.toApply.size
+    val remove = preview.toRemove.size
+    if (apply == 0 && remove == 0) return "반영할 문제가 없습니다"
+    if (remove == 0) return "${apply}문항 반영"
+    if (apply == 0) return "${remove}문항 삭제 반영"
+    return "${apply}문항 반영, ${remove}문항 삭제"
 }
 
 @Composable
@@ -404,18 +439,61 @@ private fun SubjectFilter(
 ) {
     val subjects = remember(listTick) { repository.availableSubjects() }
     var selected by remember(listTick) { mutableStateOf(repository.lockScreenSubjects()) }
+    var sources by remember(listTick) { mutableStateOf(repository.lockScreenSources()) }
+    val selection = repository.lockScreenSelection()
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         Text(
-            "잠금화면에 낼 과목입니다. 전체는 모든 과목입니다. 과목을 하나 누르면 그 과목만 나옵니다. 고른 과목에 문제가 없으면 전체로 돌아갑니다.",
+            "잠금화면에 낼 출처와 과목입니다. 전체는 모두 냅니다. 고른 조합에 문제가 없으면 제외하지 않은 문제 전체로 돌아갑니다.",
             color = Color(0xFFB0BEC5),
             fontSize = 13.sp
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "지금 출제 후보: ${repository.lockScreenPool().size}문항",
+            "지금 출제 후보: ${selection.questions.size}문항",
             color = Color(0xFF90CAF9),
             fontWeight = FontWeight.Bold
         )
+        if (selection.fellBack) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "고른 출처·과목에 문제가 없어, 제외하지 않은 문제 전체로 냅니다.",
+                color = Color(0xFFFFCC80),
+                fontSize = 13.sp
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("출처 구분", color = Color.White, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        FilterChip(
+            selected = sources == null,
+            onClick = {
+                repository.setLockScreenSources(null)
+                sources = null
+            },
+            label = { Text("전체") }
+        )
+        SourceGroups.ALL.forEach { group ->
+            Spacer(Modifier.height(6.dp))
+            val on = sources?.contains(group) == true
+            FilterChip(
+                selected = on,
+                onClick = {
+                    val next = if (sources == null) {
+                        setOf(group)
+                    } else if (group in sources!!) {
+                        sources!! - group
+                    } else {
+                        sources!! + group
+                    }
+                    val stored = if (next.isEmpty() || next.size == SourceGroups.ALL.size) null else next
+                    repository.setLockScreenSources(stored)
+                    sources = stored
+                },
+                label = { Text(group) }
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("출제 과목", color = Color.White, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         FilterChip(
             selected = selected == null,
@@ -518,7 +596,8 @@ private fun AddForm(
                                 explanation = explanation.trim(),
                                 subject = subject.trim().ifEmpty { null },
                                 source = source.trim().ifEmpty { null },
-                                core = core
+                                core = core,
+                                origin = SourceGroups.ORIGIN_MANUAL
                             )
                         )
                         error = null
@@ -550,6 +629,30 @@ private fun Field(label: String, value: String, onValue: (String) -> Unit) {
 }
 
 @Composable
+private fun ExcludedList(
+    questions: List<Question>,
+    modifier: Modifier,
+    onRestore: (Int) -> Unit
+) {
+    if (questions.isEmpty()) {
+        Text("제외한 문제가 없습니다.", color = Color(0xFFB0BEC5), modifier = modifier)
+        return
+    }
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(questions, key = { it.id }) { question ->
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E))) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("#${question.id}", color = Color(0xFF90CAF9), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(question.question, color = Color.White, fontSize = 15.sp)
+                    TextButton(onClick = { onRestore(question.id) }) { Text("복원") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuestionList(
     questions: List<Question>,
     modifier: Modifier,
@@ -568,7 +671,9 @@ private fun QuestionList(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E))) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
-                        "#${question.id}" + (question.subject?.let { " · $it" } ?: "") + if (question.core) " · 핵심" else "",
+                        "#${question.id} · ${SourceGroups.of(question, bundled = false)}" +
+                            (question.subject?.let { " · $it" } ?: "") +
+                            if (question.core) " · 핵심" else "",
                         color = Color(0xFF90CAF9),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold

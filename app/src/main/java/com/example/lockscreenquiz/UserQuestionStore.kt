@@ -48,6 +48,25 @@ class UserQuestionStore(context: Context) {
         return saved
     }
 
+    /** 인터넷 목록에 없는 url·예전 가져오기를 지우고, 받은 문항으로 갈아끼운다. */
+    fun syncUrl(incoming: List<Question>, removeIds: Set<Int>): List<Question> {
+        val byId = LinkedHashMap<Int, Question>()
+        for (question in load()) {
+            if (question.id in removeIds) continue
+            byId[question.id] = question
+        }
+        for (question in incoming) {
+            val existing = byId[question.id]
+            if (existing?.origin == SourceGroups.ORIGIN_MANUAL || existing?.origin == SourceGroups.ORIGIN_FILE) {
+                continue
+            }
+            byId[question.id] = question.copy(origin = SourceGroups.ORIGIN_URL)
+        }
+        val saved = byId.values.toList()
+        save(saved)
+        return saved
+    }
+
     fun delete(id: Int): List<Question> {
         val next = load().filter { it.id != id }
         save(next)

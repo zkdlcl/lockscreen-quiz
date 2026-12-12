@@ -8,7 +8,10 @@ data class Question(
     val explanation: String,
     val subject: String? = null,
     val source: String? = null,
-    val core: Boolean = false
+    val core: Boolean = false,
+    val category: String? = null,
+    val origin: String? = null,
+    val sourceId: String? = null
 )
 
 data class YearFact(

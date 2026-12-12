@@ -14,13 +14,16 @@ class QuizRepository(private val context: Context) {
     private var questions: List<Question> = emptyList()
     private var yearFactsData: YearFactsData = YearFactsData()
     private var lastQuestionId: Int = -1
+    private var excludedIds: Set<Int> = emptySet()
 
     init {
+        excludedIds = readExcludedIds()
         loadQuestions()
         loadYearFacts()
     }
 
     fun reloadQuestions() {
+        excludedIds = readExcludedIds()
         loadQuestions()
     }
 
@@ -68,12 +71,27 @@ class QuizRepository(private val context: Context) {
 
     fun nextUserQuestionId(): Int = userStore.nextId(takenQuestionIds())
 
-    fun previewImport(raw: String): QuestionImport.Preview =
-        QuestionImport.parse(raw, bundledQuestionIds(), userQuestionIds())
+    fun previewImport(raw: String, origin: String? = null): QuestionImport.Preview =
+        QuestionImport.parse(raw, bundledQuestionIds(), userQuestionIds(), origin)
+
+    fun previewUrlImport(raw: String): QuestionImport.Preview {
+        val parsed = QuestionImport.parse(raw, bundledQuestionIds(), userQuestionIds(), SourceGroups.ORIGIN_URL)
+        return QuestionImport.urlSyncPreview(parsed, userQuestions)
+    }
 
     fun addUserQuestions(incoming: List<Question>) {
         if (incoming.isEmpty()) return
         userStore.upsertAll(incoming)
+        reloadQuestions()
+    }
+
+    fun applyImport(preview: QuestionImport.Preview) {
+        if (!preview.hasChanges) return
+        if (preview.urlSync) {
+            userStore.syncUrl(preview.toApply, preview.toRemove.map { it.id }.toSet())
+        } else if (preview.toApply.isNotEmpty()) {
+            userStore.upsertAll(preview.toApply)
+        }
         reloadQuestions()
     }
 
@@ -113,7 +131,57 @@ class QuizRepository(private val context: Context) {
         editor.apply()
     }
 
-    fun lockScreenPool(): List<Question> = QuestionPicker.pool(questions, lockScreenSubjects())
+    /** null 이면 출처 전체. */
+    fun lockScreenSources(): Set<String>? {
+        if (!settings.contains(KEY_SOURCES)) return null
+        return settings.getStringSet(KEY_SOURCES, emptySet())?.toSet()
+    }
+
+    fun setLockScreenSources(sources: Set<String>?) {
+        val editor = settings.edit()
+        if (sources == null) editor.remove(KEY_SOURCES) else editor.putStringSet(KEY_SOURCES, sources)
+        editor.apply()
+    }
+
+    fun excludedIds(): Set<Int> = excludedIds
+
+    fun excludeQuestion(id: Int) {
+        excludedIds = excludedIds + id
+        writeExcludedIds()
+    }
+
+    fun restoreQuestion(id: Int) {
+        excludedIds = excludedIds - id
+        writeExcludedIds()
+    }
+
+    fun excludedQuestions(): List<Question> = questions.filter { it.id in excludedIds }
+
+    fun lockScreenSelection(): PoolSelection = QuestionPicker.select(
+        questions,
+        lockScreenSubjects(),
+        lockScreenSources(),
+        excludedIds,
+        bundledQuestionIds()
+    )
+
+    fun lockScreenPool(): List<Question> = lockScreenSelection().questions
+
+    fun lockScreenScopeLabel(): String {
+        val sources = lockScreenSources()?.joinToString(", ") ?: "전체 출처"
+        val subjects = lockScreenSubjects()?.joinToString(", ") ?: "전체 과목"
+        val fallback = if (lockScreenSelection().fellBack) " · 맞는 문제가 없어 제외하지 않은 전체" else ""
+        return "$sources · $subjects$fallback"
+    }
+
+    private fun readExcludedIds(): Set<Int> {
+        val raw = settings.getStringSet(KEY_EXCLUDED, emptySet()) ?: emptySet()
+        return raw.mapNotNull { it.toIntOrNull() }.toSet()
+    }
+
+    private fun writeExcludedIds() {
+        settings.edit().putStringSet(KEY_EXCLUDED, excludedIds.map { it.toString() }.toSet()).commit()
+    }
 
     // 오답 가중치 + 핵심(core) 가중치 기반 랜덤 문제 추출
     fun getNextQuestion(): Question? {
@@ -162,6 +230,8 @@ class QuizRepository(private val context: Context) {
 
     companion object {
         private const val KEY_SUBJECTS = "lock_screen_subjects"
+        private const val KEY_SOURCES = "lock_screen_sources"
+        private const val KEY_EXCLUDED = "excluded_ids"
         private const val KEY_STRICT = "strict_lock"
     }
 }

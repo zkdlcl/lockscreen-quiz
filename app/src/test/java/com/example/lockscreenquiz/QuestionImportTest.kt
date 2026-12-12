@@ -105,6 +105,134 @@ class QuestionImportTest {
     }
 
     @Test
+    fun categoryIsOptionalAndStored() {
+        val withCategory = QuestionImport.parse(
+            sample.replace("\"core\": false", "\"core\": false, \"category\": \"기출\""),
+            emptySet(),
+            origin = SourceGroups.ORIGIN_URL
+        )
+        assertEquals("기출", withCategory.toAdd.single().category)
+        assertEquals(SourceGroups.ORIGIN_URL, withCategory.toAdd.single().origin)
+
+        val omitted = QuestionImport.parse(sample, emptySet())
+        assertEquals(null, omitted.toAdd.single().category)
+        assertTrue(omitted.errors.isEmpty())
+    }
+
+    @Test
+    fun sourceGroupsFollowCategoryOriginAndStudyMarkers() {
+        val bundled = question(1, "기본").copy(category = "스터디", source = "전영민")
+        assertEquals(SourceGroups.BUNDLED, SourceGroups.of(bundled, bundled = true))
+
+        val exam = question(2, "기출").copy(origin = SourceGroups.ORIGIN_URL, category = "기출", source = "전영민")
+        assertEquals(SourceGroups.EXAM, SourceGroups.of(exam, bundled = false))
+
+        val studyCategory = question(3, "스터디").copy(category = "스터디")
+        assertEquals(SourceGroups.STUDY, SourceGroups.of(studyCategory, bundled = false))
+
+        val studySource = question(4, "이름").copy(source = "이재길 정리")
+        val studySen = question(5, "코드").copy(source = "2024", sourceId = "sen-9")
+        val studyWord = question(6, "단어").copy(source = "주말 스터디")
+        assertEquals(SourceGroups.STUDY, SourceGroups.of(studySource, false))
+        assertEquals(SourceGroups.STUDY, SourceGroups.of(studySen, false))
+        assertEquals(SourceGroups.STUDY, SourceGroups.of(studyWord, false))
+
+        val plainUrl = question(7, "평문").copy(origin = SourceGroups.ORIGIN_URL, source = "2023 기출")
+        assertEquals(SourceGroups.EXAM, SourceGroups.of(plainUrl, false))
+
+        val typed = question(8, "손수").copy(origin = SourceGroups.ORIGIN_MANUAL, category = "기출")
+        val filed = question(9, "파일").copy(origin = SourceGroups.ORIGIN_FILE, source = "황해민")
+        assertEquals(SourceGroups.MANUAL, SourceGroups.of(typed, false))
+        assertEquals(SourceGroups.MANUAL, SourceGroups.of(filed, false))
+    }
+
+    @Test
+    fun sourceAndSubjectFilterFallsBackAndSkipsExcluded() {
+        val bundled = question(1, "기본").copy(subject = "정관")
+        val exam = question(2, "기출").copy(subject = "조직법", origin = SourceGroups.ORIGIN_URL, category = "기출")
+        val study = question(3, "스터디").copy(subject = "정관", origin = SourceGroups.ORIGIN_URL, source = "스터디")
+        val questions = listOf(bundled, exam, study)
+        val bundledIds = setOf(1)
+
+        val matched = QuestionPicker.select(
+            questions,
+            subjects = setOf("조직법"),
+            sources = setOf(SourceGroups.EXAM),
+            excluded = emptySet(),
+            bundledIds = bundledIds
+        )
+        assertEquals(listOf(2), matched.questions.map { it.id })
+        assertTrue(!matched.fellBack)
+
+        val emptyCombo = QuestionPicker.select(
+            questions,
+            subjects = setOf("정관"),
+            sources = setOf(SourceGroups.EXAM),
+            excluded = emptySet(),
+            bundledIds = bundledIds
+        )
+        assertTrue(emptyCombo.fellBack)
+        assertEquals(listOf(1, 2, 3), emptyCombo.questions.map { it.id })
+
+        val withoutExcluded = QuestionPicker.select(
+            questions,
+            subjects = null,
+            sources = null,
+            excluded = setOf(1, 3),
+            bundledIds = bundledIds
+        )
+        assertEquals(listOf(2), withoutExcluded.questions.map { it.id })
+        assertTrue(!withoutExcluded.fellBack)
+
+        val excludedEmptiesCombo = QuestionPicker.select(
+            questions,
+            subjects = setOf("조직법"),
+            sources = setOf(SourceGroups.EXAM),
+            excluded = setOf(2),
+            bundledIds = bundledIds
+        )
+        assertTrue(excludedEmptiesCombo.fellBack)
+        assertEquals(listOf(1, 3), excludedEmptiesCombo.questions.map { it.id })
+    }
+
+    @Test
+    fun urlSyncDropsRemovedQuestionsAndKeepsManualOnes() {
+        val existing = listOf(
+            question(1, "옛 기출").copy(origin = SourceGroups.ORIGIN_URL),
+            question(2, "남는 기출").copy(origin = SourceGroups.ORIGIN_URL),
+            question(3, "손수").copy(origin = SourceGroups.ORIGIN_MANUAL),
+            question(4, "예전").copy(origin = null),
+            question(5, "파일").copy(origin = SourceGroups.ORIGIN_FILE)
+        )
+        val raw = """
+            [
+              {"id":2,"question":"갱신","options":["a","b"],"answer":0,"explanation":"","category":"기출"},
+              {"id":3,"question":"손수를 덮으려 함","options":["a","b"],"answer":0,"explanation":""},
+              {"id":9,"question":"신규","options":["a","b"],"answer":0,"explanation":"","source":"전영민 스터디","sourceId":"sen-1"}
+            ]
+        """.trimIndent()
+        val parsed = QuestionImport.parse(
+            raw,
+            bundledIds = emptySet(),
+            userIds = existing.map { it.id }.toSet(),
+            origin = SourceGroups.ORIGIN_URL
+        )
+        val preview = QuestionImport.urlSyncPreview(parsed, existing)
+        assertEquals(listOf(9), preview.toAdd.map { it.id })
+        assertEquals(listOf(2), preview.toUpdate.map { it.id })
+        assertEquals(setOf(1, 4), preview.toRemove.map { it.id }.toSet())
+        assertEquals(listOf(3), preview.skippedKeptIds)
+        assertEquals(SourceGroups.STUDY, SourceGroups.of(preview.toAdd.single(), bundled = false))
+        assertEquals(SourceGroups.EXAM, SourceGroups.of(preview.toUpdate.single(), bundled = false))
+        assertTrue(preview.summaryLines().any { it.contains("인터넷 목록에서 빠져 삭제: 2문항") })
+        assertTrue(preview.hasChanges)
+
+        val fileOnly = QuestionImport.parse(raw, emptySet(), existing.map { it.id }.toSet(), SourceGroups.ORIGIN_FILE)
+        assertTrue(fileOnly.toRemove.isEmpty())
+        assertTrue(!fileOnly.urlSync)
+    }
+
+    @Test
     fun mergeKeepsBundledQuestionWhenIdsCollide() {
         val bundled = listOf(question(5, "기본"))
         val user = listOf(question(5, "사용자"), question(8, "추가"))
