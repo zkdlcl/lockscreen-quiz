@@ -249,6 +249,28 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            val strictLock = remember(permTick) { repository.isStrictLock() }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("강제 풀이 모드", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "켜 두면 한 문제를 맞히기 전에는 닫을 수 없습니다. 문제 번호(위쪽 '문제 #')를 3초간 누르거나 5번 누르면 빠져나옵니다.",
+                                        color = Color(0xFFB0BEC5),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = strictLock,
+                                    onCheckedChange = {
+                                        repository.setStrictLock(it)
+                                        permTick++
+                                    }
+                                )
+                            }
+
                             if (serviceEnabled) {
                                 TextButton(onClick = {
                                     Toast.makeText(

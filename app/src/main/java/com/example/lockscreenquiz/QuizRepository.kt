@@ -101,6 +101,12 @@ class QuizRepository(private val context: Context) {
         return settings.getStringSet(KEY_SUBJECTS, emptySet())?.toSet()
     }
 
+    fun isStrictLock(): Boolean = settings.getBoolean(KEY_STRICT, true)
+
+    fun setStrictLock(enabled: Boolean) {
+        settings.edit().putBoolean(KEY_STRICT, enabled).apply()
+    }
+
     fun setLockScreenSubjects(subjects: Set<String>?) {
         val editor = settings.edit()
         if (subjects == null) editor.remove(KEY_SUBJECTS) else editor.putStringSet(KEY_SUBJECTS, subjects)
@@ -156,5 +162,6 @@ class QuizRepository(private val context: Context) {
 
     companion object {
         private const val KEY_SUBJECTS = "lock_screen_subjects"
+        private const val KEY_STRICT = "strict_lock"
     }
 }
