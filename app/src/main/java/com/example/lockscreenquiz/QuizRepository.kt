@@ -183,52 +183,96 @@ class QuizRepository(private val context: Context) {
         settings.edit().putStringSet(KEY_EXCLUDED, excludedIds.map { it.toString() }.toSet()).commit()
     }
 
-    // 오답 가중치 + 핵심(core) 가중치 기반 랜덤 문제 추출
+    data class QuestionStats(val seen: Int, val correct: Int, val wrong: Int, val streak: Int, val answered: Int)
+
+    fun questionStats(questionId: Int): QuestionStats {
+        val answered = prefs.getInt(solvedKey(questionId), 0)
+        val seen = if (prefs.contains(seenKey(questionId))) {
+            prefs.getInt(seenKey(questionId), 0)
+        } else {
+            answered
+        }
+        return QuestionStats(
+            seen = seen,
+            correct = prefs.getInt(correctKey(questionId), 0),
+            wrong = prefs.getInt(wrongKey(questionId), 0),
+            streak = prefs.getInt(streakKey(questionId), 0),
+            answered = answered
+        )
+    }
+
+    fun hasLearningStats(): Boolean {
+        return prefs.all.keys.any { key ->
+            key.startsWith("wrong_") || key.startsWith("solved_") ||
+                key.startsWith("seen_") || key.startsWith("correct_") ||
+                key.startsWith("streak_")
+        }
+    }
+
+    // 안 푼 문제를 먼저 섞고, 연속 정답은 줄이며, 남은 오답은 다시 올린다.
     fun getNextQuestion(): Question? {
         val pool = lockScreenPool()
         val chosen = QuestionPicker.pick(
             questions = pool,
             weightOf = { question ->
-                val base = if (question.core) 2 else 1
-                base + getWrongCount(question.id).coerceAtLeast(0) * 3
+                val stats = questionStats(question.id)
+                QuestionWeight.weight(
+                    core = question.core,
+                    unseen = stats.seen <= 0 && stats.answered <= 0,
+                    wrong = stats.wrong,
+                    streak = stats.streak
+                )
             },
             avoidId = lastQuestionId,
             nextInt = { bound -> Random.nextInt(bound) }
         )
-        if (chosen != null) lastQuestionId = chosen.id
+        if (chosen != null) {
+            lastQuestionId = chosen.id
+            markSeen(chosen.id)
+        }
         return chosen
     }
 
+    private fun markSeen(questionId: Int) {
+        val stats = questionStats(questionId)
+        prefs.edit().putInt(seenKey(questionId), stats.seen + 1).apply()
+    }
+
     fun recordResult(questionId: Int, isCorrect: Boolean) {
-        val currentWrong = getWrongCount(questionId)
-        val currentSolved = getSolvedCount(questionId)
-        val editor = prefs.edit().putInt("solved_$questionId", currentSolved + 1)
-        if (!isCorrect) {
-            editor.putInt("wrong_$questionId", currentWrong + 1)
-        } else if (currentWrong > 0) {
-            // 맞히면 오답 카운트를 1씩 차감 (완전히 외우면 빈도 정상화)
-            editor.putInt("wrong_$questionId", currentWrong - 1)
-        }
-        editor.apply()
+        val stats = questionStats(questionId)
+        val next = QuestionWeight.advance(stats.wrong, stats.streak, isCorrect)
+        prefs.edit()
+            .putInt(solvedKey(questionId), stats.answered + 1)
+            .putInt(wrongKey(questionId), next.wrong)
+            .putInt(streakKey(questionId), next.streak)
+            .putInt(correctKey(questionId), stats.correct + if (isCorrect) 1 else 0)
+            .apply()
     }
 
     fun getWrongCount(questionId: Int): Int {
-        return prefs.getInt("wrong_$questionId", 0)
+        return prefs.getInt(wrongKey(questionId), 0)
     }
 
     fun getSolvedCount(questionId: Int): Int {
-        return prefs.getInt("solved_$questionId", 0)
+        return prefs.getInt(solvedKey(questionId), 0)
     }
 
     fun getWrongQuestionsCount(): Int {
         return questions.count { getWrongCount(it.id) > 0 }
     }
 
+    /** quiz_stats 전체를 지운다. wrong_/solved_ 와 seen_/correct_/streak_ 가 함께 사라진다. */
     fun resetAllStats() {
         prefs.edit().clear().apply()
     }
 
     companion object {
+        private fun wrongKey(id: Int) = "wrong_$id"
+        private fun solvedKey(id: Int) = "solved_$id"
+        private fun seenKey(id: Int) = "seen_$id"
+        private fun correctKey(id: Int) = "correct_$id"
+        private fun streakKey(id: Int) = "streak_$id"
+
         private const val KEY_SUBJECTS = "lock_screen_subjects"
         private const val KEY_SOURCES = "lock_screen_sources"
         private const val KEY_EXCLUDED = "excluded_ids"

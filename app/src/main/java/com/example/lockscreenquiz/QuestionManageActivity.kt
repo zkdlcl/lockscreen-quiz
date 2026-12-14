@@ -285,6 +285,7 @@ private fun ManageScreen(
                 }
             )
             "list" -> QuestionList(
+                repository = repository,
                 questions = userQuestions,
                 modifier = Modifier.weight(1f),
                 onDelete = { pendingDelete = it }
@@ -295,6 +296,7 @@ private fun ManageScreen(
                 modifier = Modifier.weight(1f)
             )
             "excluded" -> ExcludedList(
+                repository = repository,
                 questions = remember(listTick) { repository.excludedQuestions() },
                 modifier = Modifier.weight(1f),
                 onRestore = onRestore
@@ -630,6 +632,7 @@ private fun Field(label: String, value: String, onValue: (String) -> Unit) {
 
 @Composable
 private fun ExcludedList(
+    repository: QuizRepository,
     questions: List<Question>,
     modifier: Modifier,
     onRestore: (Int) -> Unit
@@ -645,6 +648,7 @@ private fun ExcludedList(
                     Text("#${question.id}", color = Color(0xFF90CAF9), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
                     Text(question.question, color = Color.White, fontSize = 15.sp)
+                    StatsLine(repository, question.id)
                     TextButton(onClick = { onRestore(question.id) }) { Text("복원") }
                 }
             }
@@ -653,7 +657,18 @@ private fun ExcludedList(
 }
 
 @Composable
+private fun StatsLine(repository: QuizRepository, id: Int) {
+    val stats = repository.questionStats(id)
+    Text(
+        "정답 ${stats.correct} / 오답 ${stats.wrong} · 연속정답 ${stats.streak}",
+        color = Color(0xFFB0BEC5),
+        fontSize = 12.sp
+    )
+}
+
+@Composable
 private fun QuestionList(
+    repository: QuizRepository,
     questions: List<Question>,
     modifier: Modifier,
     onDelete: (Question) -> Unit
@@ -680,7 +695,8 @@ private fun QuestionList(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(question.question, color = Color.White, fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
+                    StatsLine(repository, question.id)
                     TextButton(onClick = { onDelete(question) }) {
                         Text("삭제", color = Color(0xFFEF9A9A))
                     }

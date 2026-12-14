@@ -322,16 +322,17 @@ class MainActivity : ComponentActivity() {
                                 Text("연도·법령 연혁 암기장 보기 (${repository.getYearFactsData().facts.size + repository.getYearFactsData().notInQuiz.size}건)", color = Color(0xFF90CAF9))
                             }
 
-                            if (wrongCount > 0) {
+                            val hasStats = remember(permTick, statsTick) { repository.hasLearningStats() }
+                            if (hasStats) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 TextButton(
                                     onClick = {
                                         repository.resetAllStats()
                                         statsTick++
-                                        Toast.makeText(this@MainActivity, "오답 기록이 초기화되었습니다.", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(this@MainActivity, "풀이 기록(정답·오답·연속)을 초기화했습니다.", Toast.LENGTH_SHORT).show()
                                     }
                                 ) {
-                                    Text("오답 가중치 기록 초기화", color = Color(0xFFEF9A9A), fontSize = 12.sp)
+                                    Text("풀이·오답 기록 초기화", color = Color(0xFFEF9A9A), fontSize = 12.sp)
                                 }
                             }
                         }

@@ -2,7 +2,7 @@ package com.example.lockscreenquiz
 
 /**
  * 문항 수만큼 리스트를 늘리지 않고 가중치로 고른다.
- * 핵심은 2, 그 외는 1, 오답 1회마다 +3. 직전 문항은 최대 10번 피한다.
+ * 가중치는 QuestionWeight 가 정한다. 직전 문항은 최대 10번 피한다.
  */
 data class PoolSelection(val questions: List<Question>, val fellBack: Boolean)
 
