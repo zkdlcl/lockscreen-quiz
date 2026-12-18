@@ -6,13 +6,21 @@
 // Scriptable에 이 파일 하나만 넣으면 잠금화면 위젯과 앱 안 퀴즈가 동작한다.
 // 설치 절차는 scriptable/README.md 에 있다.
 //
-// 출제 가중치는 Android QuizRepository.getNextQuestion 과 같다.
-//   base = core ? 2 : 1
-//   weight = base + wrongCount * 3
-//   맞히면 오답 횟수 1 감소, 틀리면 1 증가, 풀이 횟수는 항상 1 증가.
-// 위젯 범위(전체 / 오답 집중 / 과목)가 비면 전체 문항으로 돌아간다.
+// 출제 가중치는 Android QuestionWeight.weight 와 같다. 10배 정수다.
+//   base = core ? 20 : 10
+//   한 번도 안 푼 문제(seen 0 이고 solved 0)는 +40
+//   남은 오답 1개당 +30
+//   연속 정답 1회마다 합을 2로 나눈다(>>>). 결과는 최소 1.
+//   예: 안 푼 비핵심 50, 푼 비핵심 10, 오답 1개 40, 연속 1회 5.
+// 틀리면 연속 정답은 0, 오답 +1. 맞히면 연속 +1, 정답 +1, 오답은 1 줄어 0 미만이 되지 않는다.
+// seen 과 solved 는 답을 기록할 때마다 1 증가한다.
+// 예전 상태 파일의 wrong_<id>, solved_<id> 는 그대로 읽는다. solved 가 있으면 안 푼 문제로 치지 않는다.
+// 문제 은행은 기본(questions.json)과 추가(lockscreen-quiz.json)를 id 로 합친다.
+// 추가 은행을 받지 못하면 기본 은행이나 저장본으로 계속한다.
+// 위젯 범위(전체 / 오답 집중 / 과목, 출처)가 비면 더 넓은 범위로 돌아간다.
 
 const BANK_URL = "https://raw.githubusercontent.com/zkdlcl/lockscreen-quiz/main/app/src/main/assets/questions.json"
+const EXTRA_BANK_URL = "https://raw.githubusercontent.com/zkdlcl/regulation-study-app/main/site/data/export/lockscreen-quiz.json"
 const BANK_MAX_AGE_MS = 6 * 60 * 60 * 1000
 const REFRESH_CHOICES = [15, 30, 60, 120, 360]
 const BANK_FILE = "lockscreen-quiz-bank.json"
@@ -24,6 +32,7 @@ function blankState() {
     bookmarks: [],
     current: null,
     source: "all",
+    origin: "all",
     subject: "",
     refreshMinutes: 15,
     lastAdvancedAt: 0,
@@ -49,26 +58,58 @@ function wrongCount(state, id) {
   return n
 }
 
-function weightOf(question, wrong) {
-  // Android: core 이면 2, 아니면 1. 오답 1회마다 +3.
-  const base = question && question.core ? 2 : 1
-  const misses = wrong > 0 ? wrong : 0
-  return base + misses * 3
+function positiveCount(value) {
+  if (typeof value !== "number" || !(value > 0)) return 0
+  return Math.floor(value)
+}
+
+function isStatKey(key) {
+  return key.indexOf("wrong_") === 0 || key.indexOf("solved_") === 0 ||
+    key.indexOf("seen_") === 0 || key.indexOf("correct_") === 0 ||
+    key.indexOf("streak_") === 0
+}
+
+function questionStats(state, id) {
+  const bag = state || {}
+  const answered = positiveCount(bag["solved_" + id])
+  const seenKey = "seen_" + id
+  const seen = typeof bag[seenKey] === "number" ? Math.max(0, Math.floor(bag[seenKey])) : answered
+  return {
+    seen: seen,
+    correct: positiveCount(bag["correct_" + id]),
+    wrong: wrongCount(bag, id),
+    streak: positiveCount(bag["streak_" + id]),
+    answered: answered
+  }
+}
+
+function questionWeight(core, unseen, wrong, streak) {
+  // Android QuestionWeight.weight. ushr 와 같이 31 이상이면 0으로 본 뒤 최소 1.
+  const base = core ? 20 : 10
+  const misses = wrong > 0 ? Math.floor(wrong) : 0
+  const raw = base + (unseen ? 40 : 0) + misses * 30
+  const shift = streak > 0 ? Math.floor(streak) : 0
+  const decayed = shift >= 31 ? 0 : (raw >>> shift)
+  return decayed > 0 ? decayed : 1
+}
+
+function weightOf(question, state) {
+  const stats = questionStats(state, question && question.id)
+  const unseen = stats.seen <= 0 && stats.answered <= 0
+  return questionWeight(!!(question && question.core), unseen, stats.wrong, stats.streak)
 }
 
 function recordResult(state, id, isCorrect) {
-  const wrongKey = "wrong_" + id
-  const solvedKey = "solved_" + id
-  const wrong = wrongCount(state, id)
-  const solved = state[solvedKey] > 0 ? state[solvedKey] : 0
-  state[solvedKey] = solved + 1
-  if (!isCorrect) {
-    state[wrongKey] = wrong + 1
-  } else if (wrong > 0) {
-    const next = wrong - 1
-    if (next > 0) state[wrongKey] = next
-    else delete state[wrongKey]
-  }
+  const stats = questionStats(state, id)
+  const wrong = isCorrect ? Math.max(0, stats.wrong - 1) : stats.wrong + 1
+  const streak = isCorrect ? stats.streak + 1 : 0
+  state["solved_" + id] = stats.answered + 1
+  state["seen_" + id] = stats.seen + 1
+  if (wrong > 0) state["wrong_" + id] = wrong
+  else delete state["wrong_" + id]
+  if (streak > 0) state["streak_" + id] = streak
+  else delete state["streak_" + id]
+  if (isCorrect) state["correct_" + id] = stats.correct + 1
   return state
 }
 
@@ -108,7 +149,7 @@ function toggleBookmark(state, id) {
 
 function resetStats(state) {
   Object.keys(state).forEach(key => {
-    if (key.indexOf("wrong_") === 0 || key.indexOf("solved_") === 0) delete state[key]
+    if (isStatKey(key)) delete state[key]
   })
   return state
 }
@@ -125,7 +166,7 @@ function poolIndex(rand, size) {
   return idx
 }
 
-function pickWeighted(questions, wrongCountFn, avoidId, rng) {
+function pickWeighted(questions, state, avoidId, rng) {
   // 문항이 하나면 그대로 낸다. 직전 문항과 같으면 최대 10번 다시 뽑는다.
   const rand = typeof rng === "function" ? rng : Math.random
   const list = questions || []
@@ -134,7 +175,7 @@ function pickWeighted(questions, wrongCountFn, avoidId, rng) {
   const pool = []
   for (let i = 0; i < list.length; i++) {
     const question = list[i]
-    const weight = weightOf(question, wrongCountFn(question.id))
+    const weight = weightOf(question, state)
     for (let n = 0; n < weight; n++) pool.push(question)
   }
   if (!pool.length) return list[0]
@@ -147,8 +188,25 @@ function pickWeighted(questions, wrongCountFn, avoidId, rng) {
   return chosen
 }
 
+function looksLikeStudy(source, sourceId) {
+  const blob = String(source || "") + " " + String(sourceId || "")
+  if (blob.indexOf("스터디") >= 0) return true
+  if (blob.indexOf("전영민") >= 0 || blob.indexOf("이재길") >= 0 || blob.indexOf("황해민") >= 0) return true
+  if (blob.indexOf("sen-") >= 0) return true
+  return false
+}
+
+function sourceGroup(question) {
+  if (!question) return "기출"
+  if (question.bundled) return "기본 문제"
+  const category = String(question.category || "").trim()
+  if (category === "기출" || category === "스터디") return category
+  if (looksLikeStudy(question.source, question.sourceId)) return "스터디"
+  return "기출"
+}
+
 function filterPool(questions, state) {
-  // 위젯 범위. 오답이 없거나 과목이 비면 전체로 돌아간다.
+  // 위젯 범위. 오답·과목·출처가 비면 더 넓은 범위로 돌아간다.
   const list = questions || []
   const source = state && state.source
   let pool = list
@@ -157,6 +215,11 @@ function filterPool(questions, state) {
   } else if (source === "subject") {
     const subject = state.subject || ""
     pool = list.filter(q => (q.subject || "") === subject)
+  }
+  const origin = state && state.origin
+  if (origin === "기본 문제" || origin === "기출" || origin === "스터디") {
+    const narrowed = pool.filter(q => sourceGroup(q) === origin)
+    if (narrowed.length) pool = narrowed
   }
   if (!pool.length) return list.slice()
   return pool
@@ -212,7 +275,7 @@ function questionForWidget(questions, state, now, rng) {
       if (list[i].id === currentState.current) return { question: list[i], advanced: false }
     }
   }
-  const chosen = pickWeighted(pool, id => wrongCount(currentState, id), currentState.current, rng)
+  const chosen = pickWeighted(pool, currentState, currentState.current, rng)
   return { question: chosen, advanced: !!chosen }
 }
 
@@ -247,7 +310,7 @@ function nextQuestion(session) {
   if (mode === "wrong") {
     const pool = questions.filter(q => wrongCount(state, q.id) > 0)
     if (!pool.length) return null
-    return pickWeighted(pool, id => wrongCount(state, id), avoid, session.rng)
+    return pickWeighted(pool, state, avoid, session.rng)
   }
   if (mode === "book") {
     const ids = uniqueIds(state.bookmarks).filter(id => questions.some(q => q.id === id))
@@ -259,7 +322,11 @@ function nextQuestion(session) {
     }
     return null
   }
-  return pickWeighted(questions, id => wrongCount(state, id), avoid, session.rng)
+  return pickWeighted(questions, state, avoid, session.rng)
+}
+
+function validOrigin(origin) {
+  return origin === "기본 문제" || origin === "기출" || origin === "스터디" ? origin : "all"
 }
 
 function exportSnapshot(state) {
@@ -267,12 +334,13 @@ function exportSnapshot(state) {
   const out = {
     bookmarks: uniqueIds(state.bookmarks).sort((a, b) => a - b),
     source: source,
+    origin: validOrigin(state.origin),
     subject: state.subject || "",
     refreshMinutes: clampRefresh(state.refreshMinutes),
     current: state.current || null
   }
   Object.keys(state).forEach(key => {
-    if (key.indexOf("wrong_") !== 0 && key.indexOf("solved_") !== 0) return
+    if (!isStatKey(key)) return
     if (typeof state[key] === "number" && state[key] > 0) out[key] = state[key]
   })
   return out
@@ -281,10 +349,10 @@ function exportSnapshot(state) {
 function mergeFromPage(state, msg, now) {
   const incoming = msg && msg.state ? msg.state : {}
   Object.keys(state).forEach(key => {
-    if (key.indexOf("wrong_") === 0 || key.indexOf("solved_") === 0) delete state[key]
+    if (isStatKey(key)) delete state[key]
   })
   Object.keys(incoming).forEach(key => {
-    if (key.indexOf("wrong_") !== 0 && key.indexOf("solved_") !== 0) return
+    if (!isStatKey(key)) return
     const value = incoming[key]
     if (typeof value === "number" && value > 0) state[key] = Math.floor(value)
   })
@@ -294,6 +362,7 @@ function mergeFromPage(state, msg, now) {
   if (incoming.source === "all" || incoming.source === "wrong" || incoming.source === "subject") {
     state.source = incoming.source
   }
+  if (incoming.origin != null) state.origin = validOrigin(incoming.origin)
   if (typeof incoming.subject === "string") state.subject = incoming.subject
   if (incoming.refreshMinutes != null) state.refreshMinutes = clampRefresh(incoming.refreshMinutes)
   if (incoming.current) {
@@ -324,12 +393,13 @@ function coerceState(raw) {
   const state = blankState()
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return state
   Object.keys(raw).forEach(key => {
-    if (key.indexOf("wrong_") !== 0 && key.indexOf("solved_") !== 0) return
+    if (!isStatKey(key)) return
     const value = raw[key]
     if (typeof value === "number" && value > 0) state[key] = Math.floor(value)
   })
   if (Array.isArray(raw.bookmarks)) state.bookmarks = uniqueIds(raw.bookmarks).sort((a, b) => a - b)
   if (raw.source === "all" || raw.source === "wrong" || raw.source === "subject") state.source = raw.source
+  if (raw.origin != null) state.origin = validOrigin(raw.origin)
   if (typeof raw.subject === "string") state.subject = raw.subject
   state.refreshMinutes = clampRefresh(raw.refreshMinutes == null ? 15 : raw.refreshMinutes)
   if (raw.current) {
@@ -356,10 +426,46 @@ function normalizeQuestions(data) {
       explanation: q.explanation ? String(q.explanation) : "",
       subject: q.subject ? String(q.subject) : "",
       source: q.source ? String(q.source) : "",
+      sourceId: q.sourceId ? String(q.sourceId) : "",
+      category: q.category ? String(q.category) : "",
+      bundled: !!q.bundled,
       core: !!q.core
     })
   }
   return out
+}
+
+function unwrapQuestions(data) {
+  if (Array.isArray(data)) return data
+  if (data && Array.isArray(data.questions)) return data.questions
+  return []
+}
+
+function mergeBanks(baseRaw, extraRaw) {
+  const base = normalizeQuestions(unwrapQuestions(baseRaw))
+  const extra = normalizeQuestions(unwrapQuestions(extraRaw))
+  const seen = {}
+  const out = []
+  for (let i = 0; i < base.length; i++) {
+    const question = base[i]
+    if (seen[question.id]) continue
+    seen[question.id] = true
+    out.push(Object.assign({}, question, { bundled: true }))
+  }
+  for (let i = 0; i < extra.length; i++) {
+    const question = extra[i]
+    if (seen[question.id]) continue
+    seen[question.id] = true
+    out.push(Object.assign({}, question, { bundled: false }))
+  }
+  return out
+}
+
+function bankFromFetched(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && (raw.base !== undefined || raw.extra !== undefined)) {
+    return mergeBanks(raw.base, raw.extra)
+  }
+  return normalizeQuestions(unwrapQuestions(raw))
 }
 
 function shouldFetchBank(opts) {
@@ -384,7 +490,7 @@ async function loadBank(opts) {
   if (!need) return { questions: cachedQuestions, fetchedAt: fetchedAt, fromCache: true, error: null }
   try {
     const raw = await opts.fetchJSON()
-    const questions = normalizeQuestions(raw)
+    const questions = bankFromFetched(raw)
     if (!questions.length) throw new Error("문제 은행이 비어 있습니다")
     if (opts.writeCache) {
       try { opts.writeCache({ fetchedAt: now, questions: questions }) } catch (err) {}
@@ -392,6 +498,16 @@ async function loadBank(opts) {
     return { questions: questions, fetchedAt: now, fromCache: false, error: null }
   } catch (err) {
     const message = err && err.message ? err.message : String(err)
+    if (err && err.partialBase !== undefined) {
+      if (hasCache) return { questions: cachedQuestions, fetchedAt: fetchedAt, fromCache: true, error: message }
+      const baseOnly = mergeBanks(err.partialBase, null)
+      if (baseOnly.length) {
+        if (opts.writeCache) {
+          try { opts.writeCache({ fetchedAt: now, questions: baseOnly }) } catch (writeErr) {}
+        }
+        return { questions: baseOnly, fetchedAt: now, fromCache: false, error: message }
+      }
+    }
     if (hasCache) return { questions: cachedQuestions, fetchedAt: fetchedAt, fromCache: true, error: message }
     return { questions: [], fetchedAt: 0, fromCache: false, error: message }
   }
@@ -635,6 +751,11 @@ function embedJSON(value) {
 const PAGE_FN = {
   poolIndex: poolIndex,
   weightOf: weightOf,
+  questionWeight: questionWeight,
+  questionStats: questionStats,
+  positiveCount: positiveCount,
+  isStatKey: isStatKey,
+  validOrigin: validOrigin,
   wrongCount: wrongCount,
   recordResult: recordResult,
   pickWeighted: pickWeighted,
@@ -654,6 +775,9 @@ const PAGE_FN = {
 
 const PAGE_ROOTS = [
   "weightOf",
+  "questionWeight",
+  "questionStats",
+  "isStatKey",
   "wrongCount",
   "recordResult",
   "pickWeighted",
@@ -768,11 +892,12 @@ function hydrate(src) {
     bookmarks: uniqueIds(src.bookmarks || []),
     current: src.current || null,
     source: src.source === "wrong" || src.source === "subject" ? src.source : "all",
+    origin: src.origin === "기본 문제" || src.origin === "기출" || src.origin === "스터디" ? src.origin : "all",
     subject: src.subject || "",
     refreshMinutes: clampRefresh(src.refreshMinutes)
   };
   Object.keys(src).forEach(function (key) {
-    if (key.indexOf("wrong_") === 0 || key.indexOf("solved_") === 0) state[key] = src[key];
+    if (isStatKey(key)) state[key] = src[key];
   });
   return state;
 }
@@ -1002,6 +1127,11 @@ function onSource(source) {
   publish({ resetAdvance: true });
   renderSettings();
 }
+function onOrigin(origin) {
+  session.state.origin = origin === "기본 문제" || origin === "기출" || origin === "스터디" ? origin : "all";
+  publish({ resetAdvance: true });
+  renderSettings();
+}
 function renderSettings() {
   var root = viewNode();
   if (!root) return;
@@ -1014,7 +1144,14 @@ function renderSettings() {
   });
   root.appendChild(el("h2", null, "문제 은행"));
   var info = el("div", "group");
+  var baseN = 0;
+  var extraN = 0;
+  session.questions.forEach(function (q) {
+    if (q.bundled) baseN++;
+    else extraN++;
+  });
   info.appendChild(statLine("전체", session.questions.length + "문항"));
+  info.appendChild(statLine("기본 / 추가", baseN + " / " + extraN));
   info.appendChild(statLine("핵심 빈출", coreN + "문항"));
   info.appendChild(statLine("오답", wrongN + "문항"));
   info.appendChild(statLine("북마크", session.state.bookmarks.length + "문항"));
@@ -1027,6 +1164,11 @@ function renderSettings() {
     seg.appendChild(button(session.state.source === pair[0] ? "on" : "", pair[1], function () { onSource(pair[0]); }));
   });
   box.appendChild(seg);
+  var originSeg = el("div", "seg");
+  [["all", "전체"], ["기본 문제", "기본"], ["기출", "기출"], ["스터디", "스터디"]].forEach(function (pair) {
+    originSeg.appendChild(button(session.state.origin === pair[0] ? "on" : "", pair[1], function () { onOrigin(pair[0]); }));
+  });
+  box.appendChild(originSeg);
   if (session.state.source === "subject") {
     var subjectLine = el("label", "line");
     subjectLine.appendChild(el("span", null, "과목"));
@@ -1064,11 +1206,11 @@ function renderSettings() {
   refreshLine.appendChild(refresh);
   box.appendChild(refreshLine);
   root.appendChild(box);
-  root.appendChild(el("p", "help", "위젯은 이 범위에서 문제를 고릅니다. 오답이 없거나 고른 과목에 문제가 없으면 전체 문제를 냅니다. 퀴즈 탭의 다음 문제는 항상 전체 문항에서 나오고, 오답노트는 틀린 문제만 다시 풀습니다. iOS가 위젯을 고른 간격보다 늦게 다시 그릴 수 있습니다. 잠금화면 위젯에는 다음 문제 버튼이 없고, 문제를 누르면 이 화면에서 그 문제를 풉니다."));
+  root.appendChild(el("p", "help", "위쪽은 위젯 범위, 아래쪽은 출처입니다. 오답·과목·출처에 문제가 없으면 더 넓은 범위로 돌아갑니다. 퀴즈 탭의 다음 문제는 항상 전체 문항에서 나옵니다. 문제 은행 다시 받기는 기본 문제와 추가 문제를 함께 새로 받습니다."));
   root.appendChild(el("h2", null, "학습 기록"));
   var tools = el("div", "group");
   tools.appendChild(button("danger", "오답·풀이 기록 초기화", function () {
-    if (!confirm("오답 횟수와 풀이 횟수를 모두 지울까요?")) return;
+    if (!confirm("오답, 풀이, 연속 정답 기록을 모두 지울까요?")) return;
     resetStats(session.state);
     publish({});
     renderSettings();
@@ -1132,8 +1274,9 @@ window.__applyBank = function (payload) {
     fetchedAt = payload.fetchedAt || Date.now();
     subjects = uniqueSubjects(session.questions);
     if (session.current && !findQuestion(session.current.id)) session.current = null;
-    bankNote = "문제 은행을 다시 받았습니다.";
-    showNet("");
+    bankNote = session.questions.length + "문항을 사용합니다.";
+    if (payload.error) bankNote += " 추가 문제 은행은 받지 못했습니다.";
+    showNet(payload.error ? "추가 문제 은행은 받지 못해 기본 문제 또는 저장본을 사용합니다." : "");
   } else {
     bankNote = "받지 못했습니다. " + (payload.error || "인터넷 연결을 확인해 주세요.");
   }
@@ -1149,6 +1292,8 @@ function boot() {
   if (data.refreshChoices && data.refreshChoices.length) choices = data.refreshChoices;
   if (data.bankError && data.fromCache && session.questions.length) {
     showNet("인터넷에 연결되지 않아 휴대폰에 저장해 둔 문제를 사용합니다.");
+  } else if (data.bankError && session.questions.length) {
+    showNet("추가 문제 은행은 받지 못해 기본 문제를 사용합니다.");
   } else if (!session.questions.length) {
     showNet("문제 은행을 받지 못했습니다. 인터넷에 연결한 뒤 설정에서 다시 받아 주세요.");
   }
@@ -1431,11 +1576,23 @@ function widgetFamily() {
   return "accessoryRectangular"
 }
 
-async function fetchQuestionsJSON() {
-  const req = new Request(BANK_URL)
-  req.timeoutInterval = widgetRuntime() ? 8 : 20
+async function fetchJSONUrl(url) {
+  const req = new Request(url)
+  req.timeoutInterval = widgetRuntime() ? 12 : 20
   const text = await req.loadString()
   return JSON.parse(String(text).replace(/^\uFEFF/, ""))
+}
+
+async function fetchQuestionsJSON() {
+  const base = await fetchJSONUrl(BANK_URL)
+  try {
+    const extra = await fetchJSONUrl(EXTRA_BANK_URL)
+    return { base: base, extra: extra }
+  } catch (err) {
+    const wrapped = new Error(err && err.message ? err.message : String(err))
+    wrapped.partialBase = base
+    throw wrapped
+  }
 }
 
 function sleep(ms) {
@@ -1679,12 +1836,17 @@ function isNodeRuntime() {
 
 const api = {
   BANK_URL,
+  EXTRA_BANK_URL,
   BANK_MAX_AGE_MS,
   REFRESH_CHOICES,
   blankState,
   clampRefresh,
   wrongCount,
   weightOf,
+  questionWeight,
+  questionStats,
+  sourceGroup,
+  mergeBanks,
   recordResult,
   uniqueIds,
   uniqueSubjects,

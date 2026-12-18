@@ -59,6 +59,10 @@ assert.strictEqual(
   api.BANK_URL,
   "https://raw.githubusercontent.com/zkdlcl/lockscreen-quiz/main/app/src/main/assets/questions.json"
 )
+assert.strictEqual(
+  api.EXTRA_BANK_URL,
+  "https://raw.githubusercontent.com/zkdlcl/regulation-study-app/main/site/data/export/lockscreen-quiz.json"
+)
 assert.strictEqual(api.BANK_MAX_AGE_MS, 6 * 60 * 60 * 1000)
 assert.deepStrictEqual(api.REFRESH_CHOICES, [15, 30, 60, 120, 360])
 assert.strictEqual(api.blankState().refreshMinutes, 15)
@@ -78,7 +82,8 @@ assert.strictEqual(
 assert.strictEqual(api.errorText(new Error("불러오기 실패")).indexOf("불러오기 실패") >= 0, true)
 
 syntaxCheckSource("lockscreen-quiz-page.js", api.pageScript())
-assert.ok(api.pageScript().includes("base + misses * 3"))
+assert.ok(api.pageScript().includes("function questionWeight"))
+assert.ok(api.pageScript().includes("function positiveCount"))
 assert.ok(!api.pageScript().includes("</script"))
 const pageDeps = api.pageDependencies(["pickWeighted", "nextQuestion", "exportSnapshot", "answerQuestion", "toggleBookmark"])
 assert.ok(pageDeps.indexOf("poolIndex") >= 0, "pickWeighted's poolIndex helper must be injected")
@@ -98,11 +103,20 @@ function question(partial) {
   }, partial)
 }
 
-assert.strictEqual(api.weightOf(question({ core: false }), 0), 1)
-assert.strictEqual(api.weightOf(question({ core: true }), 0), 2)
-assert.strictEqual(api.weightOf(question({ core: true }), 2), 8)
-assert.strictEqual(api.weightOf(question({ core: false }), 4), 13)
-assert.strictEqual(api.weightOf(question({ core: false }), -3), 1)
+assert.strictEqual(api.questionWeight(false, true, 0, 0), 50)
+assert.strictEqual(api.questionWeight(false, false, 0, 0), 10)
+assert.strictEqual(api.questionWeight(true, false, 0, 0), 20)
+assert.strictEqual(api.questionWeight(true, true, 0, 0), 60)
+assert.strictEqual(api.questionWeight(false, false, 1, 0), 40)
+assert.strictEqual(api.questionWeight(false, false, 0, 1), 5)
+assert.strictEqual(api.questionWeight(false, false, 0, 2), 2)
+assert.strictEqual(api.questionWeight(true, false, 0, 40), 1)
+assert.strictEqual(api.questionWeight(false, false, -3, 0), 10)
+assert.ok(api.questionWeight(false, true, 0, 0) > api.questionWeight(false, false, 0, 0))
+assert.ok(api.questionWeight(false, false, 0, 0) > api.questionWeight(false, false, 0, 2))
+const legacy = { solved_5: 3, wrong_5: 1 }
+assert.strictEqual(api.questionStats(legacy, 5).seen, 3)
+assert.strictEqual(api.weightOf(question({ id: 5, core: false }), legacy), 40)
 
 const state = api.blankState()
 api.recordResult(state, 7, false)
@@ -126,30 +140,34 @@ const A = question({ id: 1, core: false })
 const B = question({ id: 2, core: true })
 const C = question({ id: 3, core: false })
 const qs = [A, B, C]
-const weighted = { wrong_3: 2 }
-const wc = id => api.wrongCount(weighted, id)
-assert.strictEqual(api.weightOf(A, wc(1)) + api.weightOf(B, wc(2)) + api.weightOf(C, wc(3)), 10)
+const weighted = {
+  solved_1: 1, seen_1: 1,
+  solved_2: 1, seen_2: 1,
+  solved_3: 1, seen_3: 1,
+  wrong_3: 2
+}
+assert.strictEqual(api.weightOf(A, weighted) + api.weightOf(B, weighted) + api.weightOf(C, weighted), 100)
 
 function seqRng(values) {
   let i = 0
   return () => values[i++]
 }
 
-assert.strictEqual(api.pickWeighted(qs, wc, null, seqRng([0])).id, 1)
-assert.strictEqual(api.pickWeighted(qs, wc, null, seqRng([0.1])).id, 2)
-assert.strictEqual(api.pickWeighted(qs, wc, null, seqRng([0.2])).id, 2)
-assert.strictEqual(api.pickWeighted(qs, wc, null, seqRng([0.3])).id, 3)
-assert.strictEqual(api.pickWeighted(qs, wc, null, seqRng([0.99])).id, 3)
-assert.strictEqual(api.pickWeighted(qs, wc, 1, seqRng([0, 0.5])).id, 3)
+assert.strictEqual(api.pickWeighted(qs, weighted, null, seqRng([0])).id, 1)
+assert.strictEqual(api.pickWeighted(qs, weighted, null, seqRng([0.1])).id, 2)
+assert.strictEqual(api.pickWeighted(qs, weighted, null, seqRng([0.2])).id, 2)
+assert.strictEqual(api.pickWeighted(qs, weighted, null, seqRng([0.3])).id, 3)
+assert.strictEqual(api.pickWeighted(qs, weighted, null, seqRng([0.99])).id, 3)
+assert.strictEqual(api.pickWeighted(qs, weighted, 1, seqRng([0, 0.5])).id, 3)
 
 let avoidCalls = 0
-assert.strictEqual(api.pickWeighted(qs, wc, 1, () => { avoidCalls++; return 0 }).id, 1)
+assert.strictEqual(api.pickWeighted(qs, weighted, 1, () => { avoidCalls++; return 0 }).id, 1)
 assert.strictEqual(avoidCalls, 11)
 
 let singleCalls = 0
-assert.strictEqual(api.pickWeighted([A], wc, A.id, () => { singleCalls++; return 0 }).id, 1)
+assert.strictEqual(api.pickWeighted([A], weighted, A.id, () => { singleCalls++; return 0 }).id, 1)
 assert.strictEqual(singleCalls, 0)
-assert.strictEqual(api.pickWeighted([], wc, null, () => 0), null)
+assert.strictEqual(api.pickWeighted([], weighted, null, () => 0), null)
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -164,7 +182,7 @@ function mulberry32(seed) {
 
 const counts = { 1: 0, 2: 0, 3: 0 }
 const rng = mulberry32(1)
-for (let i = 0; i < 10000; i++) counts[api.pickWeighted(qs, wc, null, rng).id]++
+for (let i = 0; i < 10000; i++) counts[api.pickWeighted(qs, weighted, null, rng).id]++
 assert.ok(Math.abs(counts[1] - 1000) < 400, "weight 1 share " + counts[1])
 assert.ok(Math.abs(counts[2] - 2000) < 400, "weight 2 share " + counts[2])
 assert.ok(Math.abs(counts[3] - 7000) < 500, "weight 7 share " + counts[3])
@@ -180,6 +198,19 @@ assert.deepStrictEqual(
 assert.deepStrictEqual(
   api.filterPool(all, Object.assign(api.blankState(), { source: "subject", subject: "없는과목" })).map(q => q.id),
   [10, 11]
+)
+const mixed = [
+  question({ id: 20, bundled: true, subject: "정관" }),
+  question({ id: 21, bundled: false, category: "기출", subject: "정관" }),
+  question({ id: 22, bundled: false, category: "스터디", subject: "규약" })
+]
+assert.deepStrictEqual(
+  api.filterPool(mixed, Object.assign(api.blankState(), { origin: "기출" })).map(q => q.id),
+  [21]
+)
+assert.deepStrictEqual(
+  api.filterPool(mixed, Object.assign(api.blankState(), { source: "subject", subject: "규약", origin: "기출" })).map(q => q.id),
+  [22]
 )
 
 const held = Object.assign(api.blankState(), { current: 11, lastAdvancedAt: 1_000, refreshMinutes: 15, source: "all" })
@@ -239,8 +270,24 @@ assert.strictEqual(api.nextQuestion(session).id, 4)
 assert.strictEqual(api.nextQuestion(Object.assign({}, session, { current: session.questions[2] })).id, 2)
 api.resetBookmarks(session.state)
 assert.deepStrictEqual(session.state.bookmarks, [])
+const streakState = api.blankState()
+api.recordResult(streakState, 8, true)
+api.recordResult(streakState, 8, true)
+assert.strictEqual(streakState.streak_8, 2)
+assert.strictEqual(streakState.correct_8, 2)
+assert.strictEqual(streakState.seen_8, 2)
+api.recordResult(streakState, 8, false)
+assert.strictEqual(streakState.streak_8, undefined)
+assert.strictEqual(streakState.wrong_8, 1)
+assert.strictEqual(streakState.seen_8, 3)
+assert.strictEqual(streakState.solved_8, 3)
+api.resetStats(streakState)
+assert.strictEqual(streakState.seen_8, undefined)
+assert.strictEqual(streakState.correct_8, undefined)
+assert.strictEqual(streakState.solved_8, undefined)
 api.resetStats(session.state)
 assert.strictEqual(session.state.solved_1, undefined)
+assert.strictEqual(session.state.seen_1, undefined)
 
 const disk = Object.assign(api.blankState(), {
   wrong_9: 4,
@@ -323,6 +370,62 @@ async function checkCache() {
   assert.strictEqual(empty.error, "down")
   assert.strictEqual(api.normalizeQuestions({}).length, 0)
   assert.strictEqual(api.normalizeQuestions([{ id: "x" }]).length, 0)
+
+  const base = [{ id: 1, question: "기본", options: ["a", "b"], answer: 0, category: "기출", source: "전영민" }]
+  const extra = {
+    questions: [
+      { id: 1, question: "덮으면 안 됨", options: ["a", "b"], answer: 1, category: "스터디" },
+      { id: 9, question: "추가", options: ["a", "b"], answer: 0, category: "스터디", sourceId: "sen-1" },
+      { id: 10, question: "기출", options: ["a", "b"], answer: 0, source: "2024" }
+    ]
+  }
+  const merged = api.mergeBanks(base, extra)
+  assert.deepStrictEqual(merged.map(q => q.id), [1, 9, 10])
+  assert.strictEqual(merged[0].question, "기본")
+  assert.strictEqual(merged[0].bundled, true)
+  assert.strictEqual(api.sourceGroup(merged[0]), "기본 문제")
+  assert.strictEqual(api.sourceGroup(merged[1]), "스터디")
+  assert.strictEqual(api.sourceGroup(merged[2]), "기출")
+  const studyByName = api.sourceGroup({ bundled: false, source: "황해민 정리", category: "" })
+  assert.strictEqual(studyByName, "스터디")
+
+  const partial = await api.loadBank({
+    inApp: true,
+    now: 5000,
+    fetchJSON: async () => {
+      const err = new Error("extra down")
+      err.partialBase = base
+      throw err
+    },
+    readCache: () => null,
+    writeCache: value => { cache = value }
+  })
+  assert.strictEqual(partial.fromCache, false)
+  assert.strictEqual(partial.error, "extra down")
+  assert.strictEqual(partial.questions.length, 1)
+  assert.strictEqual(partial.questions[0].bundled, true)
+  const keepCache = await api.loadBank({
+    inApp: true,
+    now: 6000,
+    fetchJSON: async () => {
+      const err = new Error("extra down")
+      err.partialBase = [{ id: 2, question: "다른 기본", options: ["a", "b"], answer: 0 }]
+      throw err
+    },
+    readCache: () => cache,
+    writeCache: () => { throw new Error("should keep cache") }
+  })
+  assert.strictEqual(keepCache.fromCache, true)
+  assert.strictEqual(keepCache.questions[0].id, 1)
+  const both = await api.loadBank({
+    inApp: false,
+    now: 7000,
+    fetchJSON: async () => ({ base: base, extra: extra }),
+    readCache: () => null,
+    writeCache: () => {}
+  })
+  assert.deepStrictEqual(both.questions.map(q => q.id), [1, 9, 10])
+  assert.strictEqual(both.questions[1].bundled, false)
 }
 
 const long = question({
@@ -578,20 +681,24 @@ bank.forEach(item => {
 let weightSum = 0
 let coreCount = 0
 bank.forEach(item => {
-  const weight = api.weightOf(item, 0)
-  assert.strictEqual(weight, item.core ? 2 : 1)
+  const weight = api.weightOf(item, api.blankState())
+  assert.strictEqual(weight, item.core ? 60 : 50)
   if (item.core) coreCount++
   weightSum += weight
   assert.ok(api.wrongCount({}, item.id) === 0)
 })
 assert.ok(coreCount > 0)
-assert.strictEqual(weightSum, bank.length + coreCount)
+assert.strictEqual(weightSum, bank.length * 50 + coreCount * 10)
 assert.ok(api.uniqueSubjects(bank).indexOf("국제인도법") >= 0)
-const firstPick = api.pickWeighted(bank, () => 0, null, () => 0)
+const firstPick = api.pickWeighted(bank, api.blankState(), null, () => 0)
 assert.strictEqual(firstPick.id, bank[0].id)
 const pickedIds = {}
+const bias = {}
+bias["wrong_" + bank[0].id] = 2
+bias["solved_" + bank[0].id] = 1
+bias["seen_" + bank[0].id] = 1
 for (let i = 0; i < 300; i++) {
-  const picked = api.pickWeighted(bank, id => (id === bank[0].id ? 2 : 0), null, Math.random)
+  const picked = api.pickWeighted(bank, bias, null, Math.random)
   assert.ok(bank.some(item => item.id === picked.id))
   pickedIds[picked.id] = true
 }
